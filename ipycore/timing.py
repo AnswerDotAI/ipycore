@@ -4,6 +4,8 @@
 
 import ast, math, sys, time
 
+__all__ = ['TimeitResult', 'TimeitTemplateFiller', 'clock', 'clock2']
+
 # From IPython.utils.timing: clock2 measures user and system CPU time separately on Unix.
 try: from resource import getrusage, RUSAGE_SELF
 except ImportError:

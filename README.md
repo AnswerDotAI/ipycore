@@ -18,7 +18,7 @@ r.raise_error()
 assert r.result == 42
 ```
 
-`run_cell` displays the result as an interactive shell would and records any exception on the returned `ExecutionResult`. Call `raise_error()` to re-raise it. For code using top-level `await`, run `await fastcore.nbio.run_cell(ip, source)` on an active event loop.
+`run_cell` displays the result as an interactive shell would and records any exception on the returned `ExecutionResult`. Call `raise_error()` to re-raise it. For code using top-level `await`, run `await ip.run_cell_async(source)` on an active event loop.
 
 Run `%lsmagic` in a cell to list available line and cell magics (`%timeit`, `%%capture`, `%%writefile`, `%run`, `%matplotlib inline`, and others). Use `TransformerManager` from `ipycore.inputtransformer2` to translate IPython syntax to Python without executing it.
 

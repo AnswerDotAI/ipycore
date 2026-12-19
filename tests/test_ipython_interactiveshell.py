@@ -1,7 +1,6 @@
 # Adapted from IPython/tests/test_interactiveshell.py (BSD-3-Clause).
 import asyncio, pickle, signal
 import pytest
-from fastcore.nbio import run_cell
 from ipycore import interactiveshell
 
 
@@ -228,6 +227,6 @@ def test_exit_code_signal(ip):
 
 def test_run_cell_await(ip):
     ip.run_cell("import asyncio")
-    result = asyncio.run(run_cell(ip, 'await asyncio.sleep(0.01); 10'))
+    result = asyncio.run(ip.run_cell_async('await asyncio.sleep(0.01); 10'))
     assert result.result == 10
 

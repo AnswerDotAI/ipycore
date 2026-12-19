@@ -5,6 +5,8 @@ from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 
+__all__ = ['arg_split', 'script_argv', 'run_script']
+
 
 if os.name == 'nt':
     from ctypes import POINTER, byref, c_int, windll
@@ -24,20 +26,22 @@ if os.name == 'nt':
 else: _native_argv = shlex.split
 
 
-def arg_split(line):
-    'Split magic arguments, retaining quotes and any unfinished final token.'
-    lex = shlex.shlex(line, posix=False)
+def arg_split(line, posix=False, strict=True):
+    'Split magic arguments; with strict=False, retain any unfinished final token.'
+    lex = shlex.shlex(line, posix=posix)
     lex.whitespace_split, lex.commenters = True, ''
     out = []
     try:
         for token in lex: out.append(token)
-    except ValueError: out.append(lex.token)
+    except ValueError:
+        if strict: raise
+        out.append(lex.token)
     return out
 
 
 def script_argv(line):
     args = _native_argv(line)
-    raw = arg_split(line)
+    raw = arg_split(line, strict=False)
     if len(raw) != len(args): raw = [''] * len(args)
     return [(arg, "'" in token or '"' in token) for arg,token in zip(args,raw)]
 
@@ -60,6 +64,7 @@ def _safe_execfile(shell, path, ns):
     if added: sys.path.insert(0, directory)
     try:
         with shell.builtin_trap(): exec(compile(code, str(path), 'exec'), ns)
+    except KeyboardInterrupt: raise
     except SystemExit as e:
         if e.code: shell.showtraceback((type(e), e, None))
     except BaseException as e: shell.showtraceback((type(e), e, e.__traceback__.tb_next))

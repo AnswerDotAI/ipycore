@@ -3,6 +3,7 @@
 from functools import partial
 from io import BytesIO
 from struct import unpack_from
+import threading
 
 import matplotlib
 from matplotlib import colors, pyplot as plt
@@ -13,9 +14,37 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from .display import display
+from .install import inline_backend_url
+from .interactiveshell import get_ipython
 
 __all__ = ['FigureCanvas', 'new_figure_manager', 'new_figure_manager_given_figure', 'show', 'flush_figures',
-    'print_figure', 'retina_figure', 'select_figure_format', 'configure_inline_support']
+    'print_figure', 'retina_figure', 'select_figure_format', 'configure_inline_support',
+    'set_matplotlib_formats', 'set_matplotlib_close']
+
+_INLINE_BACKENDS = ('inline', 'module://matplotlib_inline.backend_inline', 'module://ipycore.inline')
+_close_figures = True
+_inline_lock = threading.Lock()
+
+
+def _current_backend():
+    if matplotlib.__version_info__ >= (3, 10): return matplotlib.get_backend(auto_select=False)
+    return matplotlib.rcParams._get('backend')
+
+
+def _ensure_inline(shell):
+    if shell is None or shell._inline_enabled or not getattr(shell, '_inline_auto', True): return
+    with _inline_lock:
+        if shell._inline_enabled or not getattr(shell, '_inline_auto', True): return
+        shell.events.register('post_execute', flush_figures)
+        shell._inline_enabled = True
+        select_figure_format(shell, shell._figure_format)
+        if not matplotlib.is_interactive(): matplotlib.interactive(True)
+
+
+def _managers_for(shell):
+    managers = Gcf.get_all_fig_managers()
+    if shell is None: return managers
+    return [m for m in managers if getattr(m, '_ipycore_shell', None) in (None, shell)]
 
 
 def new_figure_manager(num, *args, FigureClass=Figure, **kwargs): return new_figure_manager_given_figure(num, FigureClass(*args, **kwargs))
@@ -23,7 +52,13 @@ def new_figure_manager(num, *args, FigureClass=Figure, **kwargs): return new_fig
 
 def new_figure_manager_given_figure(num, figure):
     manager = backend_agg.new_figure_manager_given_figure(num, figure)
-    if matplotlib.is_interactive(): show._draw_called = True
+    if not hasattr(figure, 'show'): figure.show = lambda *a: display(figure, metadata=_fetch_figure_metadata(figure))
+    shell = get_ipython()
+    manager._ipycore_shell = shell
+    if shell is not None and _current_backend() in _INLINE_BACKENDS: _ensure_inline(shell)
+    if matplotlib.is_interactive():
+        if shell is not None: shell._inline_draw_called = True
+        else: show._draw_called = True
     return manager
 
 
@@ -34,23 +69,35 @@ def _fetch_figure_metadata(fig):
         if light.size and (light == light[0]).all(): return {"needs_background": "dark" if light[0] else "light"}
 
 
-def show(block=None):
-    'Publish and close all open pyplot figures.'
+def show(close=None, block=None):
+    'Publish and optionally close open pyplot figures belonging to the active shell.'
+    if close is None: close = _close_figures
+    shell = get_ipython()
+    _ensure_inline(shell)
+    managers = _managers_for(shell)
     try:
-        for manager in Gcf.get_all_fig_managers():
+        for manager in managers:
             fig = manager.canvas.figure
             display(fig, metadata=_fetch_figure_metadata(fig))
     finally:
-        if Gcf.get_all_fig_managers(): plt.close("all")
+        if close:
+            for manager in managers: plt.close(manager.canvas.figure)
 
 
 show._draw_called = False
 
 
 def flush_figures():
-    if not show._draw_called: return
+    ip = get_ipython()
+    drawn = show._draw_called or (ip is not None and ip._inline_draw_called)
+    if not drawn: return
     try: show()
-    finally: show._draw_called = False
+    except Exception:
+        if ip is None: raise
+        ip.showtraceback()
+    finally:
+        if ip is not None: ip._inline_draw_called = False
+        show._draw_called = False
 
 
 def print_figure(fig, fmt="png"):
@@ -78,12 +125,30 @@ def select_figure_format(shell, fmt):
     else: fmts["image/png"].for_type(Figure, retina_figure if fmt == "retina" else print_figure)
 
 
+def set_matplotlib_formats(*formats, **kwargs):
+    shell = get_ipython()
+    if shell is not None and formats: shell._set_figure_format(formats[0])
+
+
+def set_matplotlib_close(close=True):
+    global _close_figures
+    _close_figures = bool(close)
+
+
 def configure_inline_support(shell, fmt=None):
     'Publish inline figures at the end of each cell.'
-    if fmt is not None: shell._set_figure_format(fmt)
+    shell._inline_auto = True
+    if fmt is not None and fmt not in _INLINE_BACKENDS: shell._set_figure_format(fmt)
     matplotlib.interactive(True)
-    plt.switch_backend("module://ipycore.inline")
-    if shell._inline_enabled: return
-    shell.events.register("post_execute", flush_figures)
-    shell._inline_enabled = True
-    select_figure_format(shell, shell._figure_format)
+    plt.switch_backend(inline_backend_url())
+    _ensure_inline(shell)
+
+
+def _enable_matplotlib_integration():
+    ip = get_ipython()
+    if ip is not None and _current_backend() in _INLINE_BACKENDS:
+        matplotlib.interactive(True)
+        _ensure_inline(ip)
+
+
+_enable_matplotlib_integration()

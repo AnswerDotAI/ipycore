@@ -6,6 +6,8 @@ from io import StringIO
 
 from .pretty import RepresentationPrinter, _type_pprinters
 
+__all__ = ['BaseFormatter', 'DisplayFormatter']
+
 
 def _get_real_method(obj, name):
     'Ignore unbound methods on classes and proxies that claim to have every attribute.'
@@ -29,10 +31,11 @@ def _catch_format_error(f):
     return wrapper
 
 
-class _Formatter(dict):
+class BaseFormatter(dict):
     "Registered printers take priority over the object's own representation."
-    def __init__(self, print_method):
+    def __init__(self, print_method=None):
         self.print_method = print_method
+        self.deferred_printers = {}
         if print_method is None: self.update(_type_pprinters)
 
     def for_type(self, typ, func=None):
@@ -40,9 +43,19 @@ class _Formatter(dict):
         if func is not None: self[typ] = func
         return old
 
+    def for_type_by_name(self, type_module, type_name, func=None):
+        key = (type_module, type_name)
+        old = self.deferred_printers.get(key)
+        if func is not None: self.deferred_printers[key] = func
+        return old
+
     def lookup(self, obj):
         for cls in type(obj).__mro__:
             if cls in self: return self[cls]
+            key = (cls.__module__, cls.__qualname__)
+            if key in self.deferred_printers: return self.deferred_printers[key]
+            key = (cls.__module__, cls.__name__)
+            if key in self.deferred_printers: return self.deferred_printers[key]
 
     @_catch_format_error
     def __call__(self, obj):
@@ -80,7 +93,7 @@ _return_types = {'image/png': (bytes,str), 'image/jpeg': (bytes,str), 'applicati
 
 
 class DisplayFormatter:
-    def __init__(self): self.formatters = {mime: _Formatter(method) for mime,method in _methods.items()}
+    def __init__(self): self.formatters = {mime: BaseFormatter(method) for mime,method in _methods.items()}
 
     def format(self, obj, include=None, exclude=None):
         'Format an object as a (MIME bundle, MIME-keyed metadata) pair.'

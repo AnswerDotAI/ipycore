@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ipycore"
+version = "0.1.0"
+description = "Lightweight in-process InteractiveShell replacement for Python"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0 AND BSD-3-Clause"
+authors = [{name = "Jeremy Howard", email = "github@jhoward.fastmail.fm"}]
+classifiers = ["Programming Language :: Python :: 3", "Programming Language :: Python :: 3 :: Only"]
+dependencies = ["fastcore>=2.2.34"]
+
+[project.optional-dependencies]
+dev = ["fastship", "matplotlib", "Pillow", "pytest"]
+
+[project.urls]
+Homepage = "https://github.com/AnswerDotAI/ipycore"
+Documentation = "https://AnswerDotAI.github.io/ipycore/"
+Repository = "https://github.com/AnswerDotAI/ipycore"
+Issues = "https://github.com/AnswerDotAI/ipycore/issues"
+
+[project.entry-points.fastship]
+ipycore = "ipycore._modidx:d"
+
+[tool.setuptools.packages.find]
+include = ["ipycore"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.chkstyle]
+skip_paths = ["_modidx.py"]

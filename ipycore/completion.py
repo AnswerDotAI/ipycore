@@ -10,22 +10,25 @@ from jety.live import inspect_name
 __all__ = ['complete_shell', 'inspect_shell', 'inspect_magic']
 
 _magic_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2})([A-Za-z0-9_]*)\Z')
+_magic_tail_re = re.compile(r'[A-Za-z0-9_]*')
 _cd_re = re.compile(r'^\s*%cd\s+(?:-[a-zA-Z]+\s+)*([^\s]*)\Z')
-_bare_path_re = re.compile(r"""(?:^|[\s(=,;])((?:/|\.\.?/|~/|[\w.-]+/)[^\s'"()[\]{},;]*)\Z""")
+_cmd_path_re = re.compile(r"""^\s*(?:!{1,2}\S*|%[A-Za-z_]\w*)\s+(?:.*\s)?((?:[^\s'"()[\]{},;]*/)+[^\s'"()[\]{},;]*)\Z""")
+_bare_path_re = re.compile(r"""(?:^|[\s(=,;])((?:/|\.\.?/|~/)[^\s'"()[\]{},;]*)\Z""")
 _path_tail_re = re.compile(r"""[^\s'"/()[\]{},;]*""")
 _magic_line_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2}[A-Za-z0-9_]*)')
 _val_end_re = re.compile(r"""[\w)\]}'"]\Z""")
 _str_tok_re = re.compile(r"""#.*$|'''(?:\\.|(?!''').)*'''|\"\"\"(?:\\.|(?!\"\"\").)*\"\"\"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|([brufBRUF]{0,2})('''|\"\"\"|'|\")(.*)\Z""")
 
 
-def _magic_completions(shell, src, line):
+def _magic_completions(shell, code, pos, src, line):
     if not (m := _magic_re.match(line)): return None
     prefix, part = m.groups()
     if prefix == '%%' and (m.start(1) > 0 or any(l.strip() and not l.lstrip().startswith('#') for l in src[:len(src) - len(line)].splitlines())):
         return None
     kind = 'cell' if prefix == '%%' else 'line'
-    end = len(src)
-    start = end - len(prefix) - len(part)
+    tail = _magic_tail_re.match(code[pos:])
+    end = pos + (len(tail.group(0)) if tail else 0)
+    start = pos - len(prefix) - len(part)
     names = sorted(k for k in shell.magics[kind] if k.startswith(part))
     return [Completion(prefix + k, start, end, 'magic', '', rank=1) for k in names]
 
@@ -75,15 +78,10 @@ def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False):
 def _bare_path_completions(line, m, cursor_pos, tail_len):
     raw = m.group(1)
     if raw.startswith(('./', '../', '~/')): return _list_path(raw, cursor_pos, tail_len)
-    if raw.startswith('/'):
-        before = line[:m.start(1)].rstrip()
-        is_cmd = line.lstrip().startswith(('!', '%'))
-        if raw.count('/') == 1 and not is_cmd and _val_end_re.search(before): return None
-        if raw.count('/') >= 2 and not Path(raw.rpartition('/')[0] or '/').is_dir(): return None
-        return _list_path(raw, cursor_pos, tail_len) or None
-    dir_part = raw.rpartition('/')[0]
-    if dir_part and Path(dir_part).expanduser().is_dir(): return _list_path(raw, cursor_pos, tail_len)
-    return None
+    before = line[:m.start(1)].rstrip()
+    is_cmd = line.lstrip().startswith(('!', '%'))
+    if raw.count('/') == 1 and not is_cmd and _val_end_re.search(before): return None
+    return _list_path(raw, cursor_pos, tail_len) or None
 
 
 def _path_completions(code, cursor_pos, line, in_str):
@@ -96,6 +94,7 @@ def _path_completions(code, cursor_pos, line, in_str):
             if content.startswith(('/', './', '../', '~/')) or '/' in content: return _list_path(content, cursor_pos, tail_len)
             if content and (items := _list_path(content, cursor_pos, tail_len)): return items
         return None
+    if m := _cmd_path_re.match(line): return _list_path(m.group(1), cursor_pos, tail_len)
     if m := _bare_path_re.search(line): return _bare_path_completions(line, m, cursor_pos, tail_len)
     return None
 
@@ -117,7 +116,7 @@ def complete_shell(
     src = code[:pos]
     line = src.rsplit('\n', 1)[-1]
     in_str = _open_string(line)
-    if in_str is None and (res := _magic_completions(shell, src, line)) is not None: return res
+    if in_str is None and (res := _magic_completions(shell, code, pos, src, line)) is not None: return res
     if (res := _path_completions(code, pos, line, in_str)) is not None: return res
     c = _completer(shell)
     return c.acomplete(code, pos) if async_ else c.complete(code, pos)

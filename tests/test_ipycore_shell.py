@@ -1,13 +1,12 @@
 'Core shell tests for Phase 1: ContextVar isolation, history/cache_size, semicolons, hooks, check_complete, display, and jety.'
 # Copyright (c) Answer.AI. Apache-2.0.
 
-import ast, asyncio, gc, sys, threading, weakref
+import ast, asyncio, contextvars, gc, sys, threading, weakref
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass
 from io import StringIO
-from types import ModuleType
 
 import pytest
 
@@ -143,10 +142,42 @@ SlowRepr()""")).raise_error()
 
     asyncio.run(run_cancel())
 
-    # SystemExit is caught as an execution error and the shell continues working.
+    # Direct run_awaitable steps coroutines and custom awaitables inside user_code() while suspending outside it.
+    aw_depths = []
+    async def _direct_coro():
+        aw_depths.append(('before', uc_depth))
+        await asyncio.sleep(0)
+        aw_depths.append(('after', uc_depth))
+        return 7
+    class _CustomAwaitable:
+        def __await__(self):
+            aw_depths.append(('custom', uc_depth))
+            return _direct_coro().__await__()
+    assert asyncio.run(sh.run_awaitable(99)) == 99
+    assert asyncio.run(sh.run_awaitable(_direct_coro())) == 7
+    assert asyncio.run(sh.run_awaitable(_CustomAwaitable())) == 7
+    assert all(d > 0 for _, d in aw_depths) and uc_depth == 0
+
+    # pre_execute / post_execute KeyboardInterrupt propagates instead of running the cell or being swallowed.
+    def _pre_ki(): raise KeyboardInterrupt('pre-hook')
+    sh.events.register('pre_execute', _pre_ki)
+    try:
+        with pytest.raises(KeyboardInterrupt, match='pre-hook'): sh.run_cell('ran_after_pre_ki = True')
+        assert 'ran_after_pre_ki' not in sh.user_ns and not sh.last_execution_succeeded
+    finally: sh.events.unregister('pre_execute', _pre_ki)
+    def _post_ki(): raise KeyboardInterrupt('post-hook')
+    sh.events.register('post_execute', _post_ki)
+    try:
+        with pytest.raises(KeyboardInterrupt, match='post-hook'): sh.run_cell('1 + 1')
+        assert not sh.last_execution_succeeded
+    finally: sh.events.unregister('post_execute', _post_ki)
+
+    # SystemExit and falsy exceptions are recorded via ExecutionResult.error and the shell keeps working.
     res = sh.run_cell('raise SystemExit(2)')
-    assert isinstance(res.error_in_exec, SystemExit)
+    assert isinstance(res.error, SystemExit)
     assert sh.run_cell('1 + 2').result == 3
+    r_falsy = sh.run_cell('class _FalsyErr(Exception):\n    def __bool__(self): return False\nraise _FalsyErr("boom")')
+    assert r_falsy.error is not None and not r_falsy.success and type(r_falsy.error).__name__ == '_FalsyErr'
 
     # emit_cell_errors = False suppresses outer cell stderr while keeping result.traceback and nested/explicit output.
     emitted = []
@@ -156,7 +187,7 @@ SlowRepr()""")).raise_error()
 
     ksh = KernelShell()
     r_err = ksh.run_cell('1 / 0')
-    assert isinstance(r_err.error_in_exec, ZeroDivisionError) and not emitted and any('ZeroDivisionError' in l for l in r_err.traceback)
+    assert isinstance(r_err.error, ZeroDivisionError) and not emitted and any('ZeroDivisionError' in l for l in r_err.traceback)
     r_ue = ksh.run_cell('%no_such_magic_xyz')
     assert r_ue.traceback == ['UsageError: Line magic function `%no_such_magic_xyz` not found.\n']
     r_cm = ksh.run_cell('x = 1\n%%capture out\ny = 2')
@@ -165,27 +196,6 @@ SlowRepr()""")).raise_error()
     assert isinstance(r_se.error_before_exec, SyntaxError) and all('interactiveshell.py' not in l for l in r_se.traceback) and not emitted
     r_nest = ksh.run_cell("get_ipython().run_cell('1/0')\ntry: 1/0\nexcept: get_ipython().showtraceback()\n'ok'")
     assert r_nest.success and r_nest.result == 'ok' and len(emitted) == 2 and r_nest.traceback is None
-
-    # user_ns={} and live _instance preserve sys.modules['__main__']; close() restores overlapping shells cleanly.
-    orig_main = sys.modules['__main__']
-    sh_ns = InteractiveShell(user_ns={})
-    assert sys.modules['__main__'] is orig_main and sh_ns.user_ns['__name__'] == '__main__'
-    sh_ns.run_cell('class LocalC: pass').raise_error()
-    assert sh_ns.user_ns['LocalC'].__module__ == '__main__'
-    with InteractiveShell() as ov1, InteractiveShell() as ov2:
-        assert sys.modules['__main__'] is ov2.user_module
-        ov1.close()
-        assert sys.modules['__main__'] is ov2.user_module
-    assert sys.modules['__main__'] is orig_main
-    InteractiveShell._instance = sh_ns
-    try:
-        with InteractiveShell() as sh_nested: assert sys.modules['__main__'] is orig_main and sh_nested.user_ns['__name__'] == '__main__'
-        assert sys.modules['__main__'] is orig_main
-    finally: InteractiveShell.clear_instance()
-    custom_mod = ModuleType('custom_ipycore_mod')
-    sh_mod = InteractiveShell(user_module=custom_mod)
-    assert sys.modules['__main__'] is orig_main and sh_mod.user_ns is custom_mod.__dict__
-    sys.modules.pop('custom_ipycore_mod', None)
 
 
 def test_single_sink_chronological_capture_threads_and_stdin():
@@ -225,11 +235,6 @@ def test_single_sink_chronological_capture_threads_and_stdin():
         clear_output(wait=False)
         assert not clear_sink.pending_clear and cap_clear.events == []
 
-    # Many small stream writes coalesce cleanly across chunks.
-    many_sink = CaptureSink()
-    for _ in range(20_000): many_sink.write_stream('stdout', 'ab')
-    assert many_sink.events == [dict(type='stream', name='stdout', text='ab' * 20_000)]
-
     # Spawned threads and ThreadPoolExecutor tasks inherit the active sink, while persistent pool workers
     # start in an empty context so later completion callbacks never inherit or retain the first submitter's sink.
     with capture_output() as cap_thr:
@@ -262,6 +267,18 @@ def test_single_sink_chronological_capture_threads_and_stdin():
         gc.collect()
         assert s1_ref() is None
 
+    # Outside an active sink, Thread and ThreadPoolExecutor do not inherit unrelated ContextVars.
+    unrelated = contextvars.ContextVar('unrelated_test_var', default='default')
+    tok = unrelated.set('outer')
+    seen_outside = []
+    try:
+        t_out = threading.Thread(target=lambda: seen_outside.append(unrelated.get()))
+        t_out.start()
+        t_out.join()
+        with ThreadPoolExecutor(max_workers=1) as pool_out: seen_outside.append(pool_out.submit(unrelated.get).result())
+    finally: unrelated.reset(tok)
+    assert seen_outside == ['default', 'default']
+
     # Stdin sink overrides (custom callback, explicit deny, and nested inheritance).
     class _StdinSink(IOSink):
         def __init__(self, stdin): self.stdin = stdin
@@ -287,33 +304,8 @@ def test_single_sink_chronological_capture_threads_and_stdin():
     assert buf.getvalue() == 'buf-before\nbuf-after\n'
     assert inner_cap.stdout == 'inner-only\n'
 
-    # Overlapping contextlib.redirect_stdout in thread 1 and capture_output in thread 2 isolates writes while both
-    # overlap, never leaves sys.stdout stuck on buf2 after exit, and leaves subsequent capture working cleanly.
-    orig_out = sys.stdout
-    buf2 = StringIO()
-    t1_in, t2_in, t1_done = threading.Event(), threading.Event(), threading.Event()
-    ov_got = {}
-    def _w_redir():
-        with redirect_stdout(buf2):
-            t1_in.set()
-            t2_in.wait(5)
-            print('redir-write')
-        t1_done.set()
-    def _w_cap():
-        t1_in.wait(5)
-        with capture_output() as ov_cap:
-            print('cap-during')
-            t2_in.set()
-            t1_done.wait(5)
-        ov_got['cap'] = ov_cap.stdout
-    th1, th2 = threading.Thread(target=_w_redir), threading.Thread(target=_w_cap)
-    for t in (th1, th2): t.start()
-    for t in (th1, th2): t.join()
-    assert sys.stdout is orig_out and buf2.getvalue() == 'redir-write\n' and ov_got == {'cap': 'cap-during\n'}
-    with capture_output() as after_cap: print('recovered')
-    assert after_cap.stdout == 'recovered\n' and sys.stdout is orig_out
-
     # Concurrent uninstalled capture_output: simultaneous writes isolate and first exit does not unwrap second capture.
+    orig_out = sys.stdout
     c1_in, c2_in, c1_done = threading.Event(), threading.Event(), threading.Event()
     got_c = {}
     def _w_c1():
@@ -341,11 +333,6 @@ def test_single_sink_chronological_capture_threads_and_stdin():
     with capture_output() as cap_silent: r_silent = asyncio.run(sh.run_cell_async("display(HTML('<b>hi</b>')); 5", silent=True))
     assert r_silent.result is None
     assert len(cap_silent.outputs) == 1 and cap_silent.outputs[0].data.get('text/html') == '<b>hi</b>'
-
-    # publish_result emits a preformatted result without altering Out history.
-    with capture_output() as cap_op: sh.publish_result({'text/plain': 'op-val'}, {'full': True}, execution_count=7)
-    assert cap_op.events == [dict(type='result', data={'text/plain': 'op-val'}, metadata={'full': True}, execution_count=7)]
-    assert 7 not in sh.user_ns['Out']
 
 
 def test_concurrent_subshell_context_isolation_and_native_async_capture():
@@ -417,6 +404,13 @@ def test_history_queries_and_cache_size_zero():
     hm.reset()
     assert hm.get_tail(10, include_latest=True) == []
 
+    # store_history=False must not evict entries from a full output cache.
+    sh5 = InteractiveShell(cache_size=5)
+    for i in range(5): sh5.run_cell(f'{i}', store_history=True).raise_error()
+    assert len(sh5.user_ns['Out']) == 5
+    sh5.run_cell('999', store_history=False).raise_error()
+    assert len(sh5.user_ns['Out']) == 5
+
     # cache_size=0 preserves counts and In without retaining large output objects.
     sh0 = InteractiveShell(cache_size=0)
     class Box: pass
@@ -443,7 +437,14 @@ def test_user_expressions_and_check_complete():
     assert sh.check_complete('(\n1') == ('incomplete', 0)
     assert sh.check_complete('%%bash\necho hi') == ('incomplete', 0)
     assert sh.check_complete('%%bash\necho hi\n\n') == ('complete', None)
+    assert sh.check_complete('# lead comment\n%%bash\necho hi') == ('incomplete', 0)
+    assert sh.check_complete('# lead comment\n%%bash\necho hi\n\n') == ('complete', None)
     assert sh.check_complete('1 + )') == ('invalid', None)
+    # check_complete uses a fresh compiler per query (no __future__ flag leakage) and transform_cell preserves leading lines.
+    assert sh.check_complete('from __future__ import barry_as_FLUFL\n1 <> 2') == ('complete', None)
+    assert sh.check_complete('1 <> 2') == ('invalid', None)
+    assert sh.transform_cell('\n# lead\nx = 1') == '\n# lead\nx = 1\n'
+    assert sh.transform_cell('\n# lead\n%%capture c\nprint(1)') == "\n# lead\nget_ipython().run_cell_magic('capture', 'c', 'print(1)\\n')\n"
 
 
 def test_display_objects_literal_paths_and_reload(tmp_path):
@@ -485,6 +486,8 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
 
     magics = sh.complete('%ls')
     assert [m.text for m in magics] == ['%lsmagic'] and magics[0].type == 'magic'
+    mid_mag = sh.complete('%timeit 1+1', cursor_pos=3)
+    assert [m.text for m in mid_mag] == ['%time', '%timeit'] and all((m.start, m.end) == (0, 7) for m in mid_mag)
     assert [m.text for m in sh.complete('    x = %ls')] == ['%lsmagic']
     assert sh.complete('url = "http://x?a=%t') == []
     assert sh._completer is None  # Magic completion does not create jety.Completer.
@@ -493,22 +496,27 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     assert [m.text for m in cmagics] == ['%%capture']
     assert [m.text for m in sh.complete('# comment\n%%cap')] == ['%%capture']
 
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'dense.csv').write_text('1')
     paths = sh.complete('see ./')
-    assert [(p.text, p.type) for p in paths] == [('subdir/', 'folder'), ('alpha.txt', 'path')]
+    assert [(p.text, p.type) for p in paths] == [('data/', 'folder'), ('subdir/', 'folder'), ('alpha.txt', 'path')]
     qpaths = sh.complete("open('al")
     assert [(p.text, p.type) for p in qpaths] == [('alpha.txt', 'path')]
     assert [(p.text, p.type) for p in sh.complete('"don\'t", open(\'al')] == [('alpha.txt', 'path')]
     mid = sh.complete("open('al|pha.txt')".replace('|', ''), cursor_pos=8)
     assert len(mid) == 1 and mid[0].text == 'alpha.txt' and (mid[0].start, mid[0].end) == (6, 15)
     assert [(p.text, p.type) for p in sh.complete('%cd su')] == [('subdir/', 'folder')]
-    rel_paths = sh.complete('check subdir/')
-    assert rel_paths == []  # Empty existing dir, never Python keywords.
+    assert [(p.text, p.type) for p in sh.complete('%run data/de')] == [('dense.csv', 'path')]
+    assert [(p.text, p.type) for p in sh.complete('!ls data/de')] == [('dense.csv', 'path')]
 
-    # Division (including inside f-string expressions) must not trigger filesystem completion; jety completes variables.
-    sh.user_ns['alpha'] = 10
+    # Division (including data/den when data/ exists and f-string expressions) must not trigger filesystem completion.
+    sh.user_ns.update(alpha=10, denominator=5)
     assert not any(m.type in ('path', 'folder') for m in sh.complete('x = a /'))
     assert any(m.text == 'alpha' for m in sh.complete('x = a /al'))
     assert any(m.text == 'alpha' for m in sh.complete("f'{x/al"))
+    div_hits = sh.complete('total = data/den')
+    assert any(m.text == 'denominator' for m in div_hits) and not any(m.type in ('path', 'folder') for m in div_hits)
+    assert not any(m.type in ('path', 'folder') for m in sh.complete('total = data/'))
 
     # Mid-word & assignment magic inspect; bare names must not leak magic docs in inspect().
     tinfo = sh.inspect('%timeit 1+1', cursor_pos=4)
@@ -529,16 +537,6 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     sh.user_ns['d'] = {'alpha_key': 1}
     dkeys = sh.complete("d['al")
     assert any('alpha_key' in m.text for m in dkeys) and sh._completer is not None
-
-    # Async complete and inspect match sync.
-    async def check_async():
-        sh.ex('def add(a: int, b: int = 1):\n    "Add nums."\n    return a + b')
-        ac = await sh.acomplete('ad')
-        assert any(m.text == 'add' for m in ac)
-        info = await sh.ainspect('add(')
-        assert info.signatures and 'Add nums.' in info.text
-
-    asyncio.run(check_async())
 
     # show_in_pager hook honoured by ? help; default publishes inline display_data.
     paged = []

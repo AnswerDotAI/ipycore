@@ -42,14 +42,10 @@ class DisplayObject:
             from urllib.request import urlopen
             with urlopen(self.url) as resp:
                 raw = resp.read()
-                enc = None
-                for part in resp.headers.get('content-type', '').split(';'):
-                    if part.strip().lower().startswith('charset='):
-                        enc = part.strip().split('=', 1)[1].strip()
-                        break
+                enc = resp.headers.get_content_charset('utf-8')
                 if 'gzip' in resp.headers.get('content-encoding', '').lower(): raw = gzip.decompress(raw)
             if 'b' in self._read_flags: self.data = raw
-            else: self.data = raw.decode(enc or 'utf-8', 'replace')
+            else: self.data = raw.decode(enc, 'replace')
 
     def __repr__(self):
         s = self.data if self.data is not None else self.url or self.filename
@@ -135,10 +131,10 @@ class Image(DisplayObject):
         self.format = format.lower() if format else None
         self.embed = (url is None) if embed is None else embed
         self.retina,self.unconfined = retina,unconfined
-        super().__init__(data=data, url=url, filename=filename, metadata=metadata)
+        md = metadata or {}
         for name,value in dict(width=width, height=height, alt=alt).items():
-            setattr(self, name, value if value is not None else self.metadata.get(name) or None)
-        if self.retina and self.embed: self._apply_retina()
+            setattr(self, name, value if value is not None else md.get(name) or None)
+        super().__init__(data=data, url=url, filename=filename, metadata=metadata)
 
     def _apply_retina(self):
         if isinstance(self.data, bytes) and self.data.startswith(b'\x89PNG\r\n\x1a\n'):

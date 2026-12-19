@@ -7,7 +7,7 @@ from textwrap import dedent
 from tokenize import TokenInfo
 
 __all__ = ['TransformerManager', 'TokenTransformBase', 'MagicAssign', 'SystemAssign', 'EscapedCommand', 'HelpEnd',
-           'leading_empty_lines', 'leading_comment_lines', 'leading_indent', 'cell_magic', 'make_tokens_by_line',
+           'leading_indent', 'cell_magic', 'make_tokens_by_line',
            'generate_tokens_catch_errors', 'has_sunken_brackets', 'find_last_indent', 'compile_command']
 
 _indent_re = re.compile(r'^[ \t]+')
@@ -36,23 +36,6 @@ def generate_tokens_catch_errors(readline, extra_errors_to_catch: list[str] | No
             # Catch EOF
             raise
 
-def leading_empty_lines(lines):
-    """Remove leading empty lines
-
-    If the leading lines are empty or contain only whitespace, they will be removed.
-    """
-    if not lines: return lines
-    for i, line in enumerate(lines):
-        if line and not line.isspace(): return lines[i:]
-    return lines
-
-
-def leading_comment_lines(lines):
-    'Drop leading blank/comment lines when the first code line is a cell magic, which would otherwise misparse as a line magic.'
-    i = next((i for i, l in enumerate(lines) if l.strip() and not l.lstrip().startswith('#')), 0)
-    return lines[i:] if i and lines[i].lstrip().startswith('%%') else lines
-
-
 def leading_indent(lines):
     """Remove leading indentation.
 
@@ -62,15 +45,19 @@ def leading_indent(lines):
     return dedent("".join(lines)).splitlines(keepends=True)
 
 
+def _cell_magic_idx(lines):
+    i = next((i for i, l in enumerate(lines) if l.strip() and not l.lstrip().startswith('#')), None)
+    return i if i is not None and lines[i].startswith('%%') else None
+
+
 def cell_magic(lines):
-    if not lines or not lines[0].startswith("%%"): return lines
-    if re.match(r"%%\w+\?", lines[0]):
+    if (i := _cell_magic_idx(lines)) is None: return lines
+    if re.match(r"%%\w+\?", lines[i]):
         # This case will be handled by help_end
         return lines
-    magic_name, _, first_line = lines[0][2:].rstrip().partition(" ")
-    body = "".join(lines[1:])
-    return [
-        "get_ipython().run_cell_magic(%r, %r, %r)\n" % (magic_name, first_line, body)]
+    magic_name, _, first_line = lines[i][2:].rstrip().partition(" ")
+    body = "".join(lines[i + 1:])
+    return lines[:i] + ["get_ipython().run_cell_magic(%r, %r, %r)\n" % (magic_name, first_line, body)]
 
 
 def _find_assign_op(token_line) -> int | None:
@@ -375,17 +362,11 @@ def find_last_indent(lines: list[str]) -> int:
     return len(m.group(0).replace('\t', ' ' * 4)) if m else 0
 
 
-class MaybeAsyncCompile(codeop.Compile):
-    def __init__(self, extra_flags=0):
-        super().__init__()
-        self.flags |= extra_flags
-
-
-class MaybeAsyncCommandCompiler(codeop.CommandCompiler):
-    def __init__(self, extra_flags=0): self.compiler = MaybeAsyncCompile(extra_flags=extra_flags)
-
-
-compile_command = MaybeAsyncCommandCompiler(extra_flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+def compile_command(source, filename='<input>', symbol='single'):
+    'Compile `source` with a fresh top-level-await compiler so __future__ flags never leak across queries.'
+    cc = codeop.CommandCompiler()
+    cc.compiler.flags |= ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    return cc(source, filename, symbol)
 
 
 # Arbitrary limit to prevent getting stuck in infinite loops
@@ -396,7 +377,7 @@ class TransformerManager:
     'Apply line and token transformations to a cell.'
 
     def __init__(self):
-        self.cleanup_transforms = [leading_empty_lines, leading_comment_lines, leading_indent]
+        self.cleanup_transforms = [leading_indent]
         self.line_transforms = [cell_magic]
         self.token_transformers = [MagicAssign, SystemAssign, EscapedCommand, HelpEnd]
 
@@ -455,7 +436,6 @@ class TransformerManager:
         if tokens_by_line[-1][-1].string == ':':
             ix = next((i for i, t in enumerate(tokens_by_line[-1]) if t.type not in {tokenize.INDENT, tokenize.DEDENT}), 0)
             return 'incomplete', tokens_by_line[-1][ix].start[1] + 4
-        if tokens_by_line[-1][0].line.endswith('\\'): return 'incomplete', None
         try: res = compile_command(''.join(lines), symbol='exec')
         except (SyntaxError, OverflowError, ValueError, TypeError, MemoryError): return 'invalid', None
         if res is None: return 'incomplete', find_last_indent(lines)
@@ -470,11 +450,11 @@ class TransformerManager:
         lines = cell.splitlines(keepends=True)
         if not lines: return 'complete', None
         last_nonempty = next((l for l in reversed(lines) if l.strip()), '')
-        if last_nonempty.strip('\n').endswith('\\'): return 'incomplete', find_last_indent(lines)
+        if last_nonempty.strip('\r\n').endswith('\\'): return 'incomplete', find_last_indent(lines)
         try:
             for t in self.cleanup_transforms:
                 if not getattr(t, 'has_side_effects', False): lines = t(lines)
-            if lines and lines[0].startswith('%%'):
+            if _cell_magic_idx(lines) is not None:
                 return ('incomplete', find_last_indent(lines)) if lines[-1].strip() else ('complete', None)
             for t in self.line_transforms:
                 if not getattr(t, 'has_side_effects', False): lines = t(lines)

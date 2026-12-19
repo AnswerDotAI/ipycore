@@ -2,7 +2,7 @@
 # Copyright (C) 2001 Janko Hauser; 2001-2007 Fernando Perez;
 # 2008-2011 The IPython Development Team. BSD-3-Clause.
 
-import ast, asyncio, builtins, contextvars, inspect, sys, threading, tokenize, traceback, types, weakref
+import ast, asyncio, builtins, contextvars, inspect, sys, threading, tokenize, traceback, types
 from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from io import StringIO
@@ -17,6 +17,7 @@ from .extensions import ExtensionManager
 from .formatters import DisplayFormatter
 from .history import HistoryManager
 from .inputtransformer2 import TransformerManager
+from .install import install as install_shims
 from .io import active_display_sink
 from .magics import MagicsMixin
 from .page import as_hook, display_page, page
@@ -46,7 +47,10 @@ class ExecutionResult:
     traceback: list[str] | None = None
 
     @property
-    def success(self): return self.error_before_exec is None and self.error_in_exec is None
+    def error(self) -> BaseException | None: return self.error_in_exec if self.error_in_exec is not None else self.error_before_exec
+
+    @property
+    def success(self): return self.error is None
 
     def raise_error(self):
         if self.error_before_exec is not None: raise self.error_before_exec
@@ -62,6 +66,8 @@ class ExecutionContext:
     exec_result: ExecutionResult | None = None
     history_slot: int | None = None
     payloads: list = field(default_factory=list)
+    inline_draw_called: bool = False
+    _active: bool = True
 
 
 _exec_ctx = contextvars.ContextVar('ipycore.exec_ctx', default=None)
@@ -69,34 +75,7 @@ _MISSING = object()
 _builtin_lock = threading.Lock()
 _builtin_depth = 0
 _builtin_saved = _MISSING
-_main_lock = threading.Lock()
-_main_orig = _MISSING
-_main_stack = []
-
-
-def _push_main(mod):
-    global _main_orig
-    with _main_lock:
-        _main_stack[:] = [r for r in _main_stack if r() is not None]
-        if not _main_stack: _main_orig = sys.modules.get('__main__', _MISSING)
-        _main_stack.append(weakref.ref(mod))
-        sys.modules['__main__'] = mod
-
-
-def _pop_main(mod):
-    global _main_orig
-    with _main_lock:
-        live = [r for r in _main_stack if r() is not None]
-        if not any(r() is mod for r in live):
-            _main_stack[:] = live
-            if not _main_stack: _main_orig = _MISSING
-            return
-        _main_stack[:] = [r for r in live if r() is not mod]
-        if sys.modules.get('__main__') is mod:
-            target = _main_stack[-1]() if _main_stack else _main_orig
-            if target is _MISSING: sys.modules.pop('__main__', None)
-            else: sys.modules['__main__'] = target
-        if not _main_stack: _main_orig = _MISSING
+_builtins_installed = False
 
 
 def get_ipython():
@@ -146,6 +125,25 @@ def _followed_by_semicolon(node, lines, toks):
     return False
 
 
+def _assign_expr(node):
+    if isinstance(node, ast.Assign) and len(node.targets) == 1: target = node.targets[0]
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign)): target = node.target
+    else: return None
+    if not isinstance(target, ast.Name): return None
+    return ast.fix_missing_locations(ast.copy_location(ast.Expr(ast.Name(target.id, ast.Load())), node))
+
+
+def _prepare_ast_nodes(nodelist, interactivity):
+    nodelist = list(nodelist)
+    if interactivity == 'last_expr_or_assign':
+        if (expr := _assign_expr(nodelist[-1])) is not None: nodelist.append(expr)
+        interactivity = 'last_expr'
+    if interactivity == 'all': return nodelist, {i for i, n in enumerate(nodelist) if isinstance(n, ast.Expr)}
+    if interactivity in ('last', 'last_expr'): return nodelist, {len(nodelist) - 1} if isinstance(nodelist[-1], ast.Expr) else set()
+    if interactivity == 'none': return nodelist, set()
+    raise ValueError(f'Interactivity was {interactivity!r}')
+
+
 def _is_ipy_call(node, names):
     return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names
         and isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name)
@@ -172,24 +170,29 @@ class _AwaitMagics(ast.NodeTransformer):
 
 
 class _StepInUserCode:
-    'Drive a cell coroutine so synchronous steps run inside user_code() while awaits suspend outside it.'
-    def __init__(self, coro, user_code): self.coro, self.user_code = coro, user_code
+    'Drive an awaitable so synchronous steps run inside user_code() while awaits suspend outside it.'
+    def __init__(self, awaitable, user_code): self.awaitable, self.user_code = awaitable, user_code
 
     def __await__(self):
         __tracebackhide__ = True
+        if inspect.iscoroutine(self.awaitable): it = self.awaitable
+        else:
+            with self.user_code(): it = self.awaitable.__await__()
+            if not hasattr(it, 'send'): return (yield from it)
         val, exc = None, None
         try:
             while True:
                 try:
-                    with self.user_code(): yielded = self.coro.throw(exc) if exc is not None else self.coro.send(val)
+                    with self.user_code(): yielded = it.throw(exc) if exc is not None else it.send(val)
                 except StopIteration as stop: return stop.value
                 val, exc = None, None
                 try: val = yield yielded
                 except GeneratorExit:
-                    self.coro.close()
+                    if hasattr(it, 'close'): it.close()
                     raise
                 except BaseException as e: exc = e
-        finally: self.coro.close()
+        finally:
+            if hasattr(it, 'close'): it.close()
 
 
 class InteractiveShell(MagicsMixin):
@@ -209,23 +212,14 @@ class InteractiveShell(MagicsMixin):
         else:
             self.user_ns = self.user_global_ns = user_ns
             self.user_ns.setdefault('__name__', self.user_module.__name__)
-        self.user_ns.update(__builtin__=builtins, __builtins__=builtins, get_ipython=get_ipython)
+        self.user_ns.update(__builtin__=builtins, __builtins__=builtins, get_ipython=get_ipython, display=display)
         self.user_ns_hidden = self.user_ns.copy()
-        builtins.display = display
-        self._owns_main = False
-        if self.user_module.__dict__ is self.user_ns:
-            if self.user_module.__name__ == '__main__':
-                if InteractiveShell._instance is None:
-                    self._owns_main = True
-                    _push_main(self.user_module)
-            else: sys.modules[self.user_module.__name__] = self.user_module  # pickle resolves cell-defined classes by module name.
 
         self._execution_count = 1
         self._last_execution_result = None
         self._default_session = None
         self._completer = None
         self.active_eventloop = None
-        self.display_page = True
         self.history_manager = HistoryManager(self, cache_size=cache_size)
         self.history_manager.bind_user_ns(self.user_ns, self.user_ns_hidden)
         self.payload_manager = PayloadManager(self)
@@ -253,14 +247,25 @@ class InteractiveShell(MagicsMixin):
     @classmethod
     def clear_instance(cls): cls._instance = None
 
+    def install(self):
+        'Claim single-process application ownership: register IPython shims, singleton instance, __main__, and builtins.'
+        global _builtins_installed, _builtin_saved
+        install_shims()
+        InteractiveShell._instance = self
+        if self.user_module.__dict__ is self.user_ns: sys.modules[self.user_module.__name__] = self.user_module
+        with _builtin_lock:
+            builtins.get_ipython = get_ipython
+            builtins.display = display
+            _builtin_saved = get_ipython
+            _builtins_installed = True
+        return self
+
     def close(self):
-        'Release `__main__` and inline Matplotlib displayhook registrations owned by this shell.'
+        'Release singleton ownership and inline Matplotlib displayhook registration owned by this shell.'
+        if InteractiveShell._instance is self: InteractiveShell._instance = None
         if self._inline_enabled and InteractiveShell._instance is None and (plt := sys.modules.get('matplotlib.pyplot')) is not None:
             self._inline_enabled = False
             with self.builtin_trap(), suppress(ValueError): plt.uninstall_repl_displayhook()
-        if self._owns_main:
-            self._owns_main = False
-            _pop_main(self.user_module)
 
     def __enter__(self): return self
     def __exit__(self, *args): self.close()
@@ -343,36 +348,45 @@ class InteractiveShell(MagicsMixin):
         if session is not None and execution_count is not None: session.execution_count = execution_count
         tok = _exec_ctx.set(ctx)
         try: yield ctx
-        finally: _exec_ctx.reset(tok)
+        finally:
+            ctx._active = False
+            _exec_ctx.reset(tok)
 
     @contextmanager
     def _run_context(self, outer, ec, result, slot):
         base = outer or ExecutionContext(shell=self)
-        ctx = replace(base, execution_count=ec, exec_result=result, history_slot=slot)
+        ctx = replace(base, execution_count=ec, exec_result=result, history_slot=slot, inline_draw_called=False, _active=True)
         tok = _exec_ctx.set(ctx)
         try: yield ctx
-        finally: _exec_ctx.reset(tok)
+        finally:
+            ctx._active = False
+            _exec_ctx.reset(tok)
 
     @contextmanager
     def builtin_trap(self):
         'Ensure get_ipython() resolves to this shell safely across concurrent threads.'
         global _builtin_depth, _builtin_saved
-        with _builtin_lock:
-            if _builtin_depth == 0:
-                _builtin_saved = getattr(builtins, 'get_ipython', _MISSING)
-                if _builtin_saved is not get_ipython: builtins.get_ipython = get_ipython
-            _builtin_depth += 1
-        outer = self._ctx()
-        tok = _exec_ctx.set(ExecutionContext(shell=self)) if outer is None else None
+        ctx = ExecutionContext(shell=self) if self._ctx() is None else None
+        tok = _exec_ctx.set(ctx) if ctx is not None else None
+        tracked = not _builtins_installed
+        if tracked:
+            with _builtin_lock:
+                if _builtin_depth == 0:
+                    _builtin_saved = getattr(builtins, 'get_ipython', _MISSING)
+                    if _builtin_saved is not get_ipython: builtins.get_ipython = get_ipython
+                _builtin_depth += 1
         try: yield
         finally:
-            if tok is not None: _exec_ctx.reset(tok)
-            with _builtin_lock:
-                _builtin_depth -= 1
-                if _builtin_depth == 0 and _builtin_saved is not get_ipython:
-                    if _builtin_saved is _MISSING:
-                        if getattr(builtins, 'get_ipython', _MISSING) is get_ipython: del builtins.get_ipython
-                    else: builtins.get_ipython = _builtin_saved
+            if ctx is not None:
+                ctx._active = False
+                _exec_ctx.reset(tok)
+            if tracked:
+                with _builtin_lock:
+                    _builtin_depth -= 1
+                    if _builtin_depth == 0 and _builtin_saved is not get_ipython:
+                        if _builtin_saved is _MISSING:
+                            if getattr(builtins, 'get_ipython', _MISSING) is get_ipython: del builtins.get_ipython
+                        else: builtins.get_ipython = _builtin_saved
 
     def transform_cell(self, raw_cell):
         with self.user_code(): return self.input_transformer_manager.transform_cell(raw_cell)
@@ -474,8 +488,7 @@ class InteractiveShell(MagicsMixin):
             with self.guard_ast(code_ast):
                 entered = True
                 code_ast = ast.fix_missing_locations(_AwaitMagics().visit(code_ast))
-                await self.run_ast_nodes(code_ast.body, cell_name, 'none' if silent else self.ast_node_interactivity,
-                    compiler, result, transformed_cell=transformed_cell)
+                await self.run_ast_nodes(code_ast.body, cell_name, 'none' if silent else self.ast_node_interactivity, compiler, result)
         except asyncio.CancelledError: raise
         except PermissionError as e:
             if entered: result.error_in_exec = e
@@ -503,6 +516,16 @@ class InteractiveShell(MagicsMixin):
         if outer is not None and outer.session is not None:
             if not nested: outer.session.execution_count = ec + 1
         else: self._execution_count = ec + 1
+
+    def _finish_cell(self, result, outer, nested, ec, store_history, silent, fixed_count):
+        self._store_result(result)
+        if store_history and not silent and not fixed_count: self._advance_count(outer, nested, ec)
+        try:
+            self.events.trigger('post_execute')
+            if not silent: self.events.trigger('post_run_cell', result)
+        except BaseException as e:
+            if result.success: result.error_in_exec = e
+            raise
 
     async def run_cell_async(self,
         raw_cell: str, # Raw Python or notebook-syntax cell source
@@ -532,58 +555,48 @@ class InteractiveShell(MagicsMixin):
         slot = self.history_manager.store_inputs(raw_cell, transformed_cell) if (store_history and not silent) else None
 
         with self._run_context(outer, ec, result, slot), self.builtin_trap():
-            self.events.trigger('pre_execute')
-            if not silent: self.events.trigger('pre_run_cell', info)
+            started = False
             try:
+                self.events.trigger('pre_execute')
+                if not silent: self.events.trigger('pre_run_cell', info)
                 if preprocessing_exc_tuple is not None:
                     result.error_before_exec = preprocessing_exc_tuple[1]
                     result.traceback = self._format_traceback(preprocessing_exc_tuple)
-                else: await self._exec_cell(raw_cell, transformed_cell, ec, silent, shell_futures, result)
+                else:
+                    started = True
+                    await self._exec_cell(raw_cell, transformed_cell, ec, silent, shell_futures, result)
                 if result.traceback and (nested or self.emit_cell_errors):
-                    err = result.error_in_exec or result.error_before_exec
+                    err = result.error
                     self._showtraceback(type(err), err, result.traceback)
             except BaseException as e:
-                if result.success: result.error_in_exec = e
+                if result.success:
+                    if started: result.error_in_exec = e
+                    else: result.error_before_exec = e
                 raise
-            finally:
-                self._store_result(result)
-                if store_history and not silent and not fixed_count: self._advance_count(outer, nested, ec)
-                self.events.trigger('post_execute')
-                if not silent: self.events.trigger('post_run_cell', result)
+            finally: self._finish_cell(result, outer, nested, ec, store_history, silent, fixed_count)
         return result
 
-    async def run_ast_nodes(self, nodelist, cell_name, interactivity, compiler, result, *, transformed_cell=None):
+    async def run_ast_nodes(self, nodelist, cell_name, interactivity, compiler, result):
         if not nodelist: return
-        nodelist = list(nodelist)
-        if interactivity == 'last_expr_or_assign':
-            asg = nodelist[-1]
-            target = None
-            if isinstance(asg, ast.Assign) and len(asg.targets) == 1: target = asg.targets[0]
-            elif isinstance(asg, (ast.AugAssign, ast.AnnAssign)): target = asg.target
-            if isinstance(target, ast.Name):
-                expr_node = ast.copy_location(ast.Expr(ast.Name(target.id, ast.Load())), asg)
-                ast.fix_missing_locations(expr_node)
-                nodelist.append(expr_node)
-            interactivity = 'last_expr'
-        if interactivity == 'last_expr': interactivity = 'last' if isinstance(nodelist[-1], ast.Expr) else 'none'
-        if interactivity not in ('none', 'last', 'all'): raise ValueError(f'Interactivity was {interactivity!r}')
-
-        src = transformed_cell if transformed_cell is not None else result.info.transformed_cell
-        lines, toks = _tokens_for_semicolon(src) if interactivity != 'none' else ([], [])
-        last_idx = len(nodelist) - 1
-
+        nodelist, eval_idxs = _prepare_ast_nodes(nodelist, interactivity)
+        lines, toks = _tokens_for_semicolon(result.info.transformed_cell or '') if eval_idxs else ([], [])
         for idx, node in enumerate(nodelist):
-            is_eligible = isinstance(node, ast.Expr) and (interactivity == 'all' or (interactivity == 'last' and idx == last_idx))
-            is_eval = is_eligible and not _followed_by_semicolon(node, lines, toks)
-            if is_eval: mod, mode = ast.Expression(node.value), 'eval'
-            else: mod, mode = ast.Module([node], []), 'exec'
+            is_eval = idx in eval_idxs and not _followed_by_semicolon(node, lines, toks)
+            mod, mode = (ast.Expression(node.value), 'eval') if is_eval else (ast.Module([node], []), 'exec')
             with self.user_code(): code = compiler(mod, cell_name, mode)
             if await self.run_code(code, result, is_eval=is_eval): return
 
+    async def run_awaitable(self,
+        val, # Value or awaitable returned by user code
+    ):
+        'Await `val` if awaitable, running each synchronous step inside `self.user_code()`.'
+        __tracebackhide__ = True
+        if not inspect.isawaitable(val): return val
+        return await _StepInUserCode(val, self.user_code)
+
     async def run_code(self, code_obj, result, *, is_eval=False):
         try:
-            if code_obj.co_flags & inspect.CO_COROUTINE:
-                val = await _StepInUserCode(eval(code_obj, self.user_global_ns, self.user_ns), self.user_code)
+            if code_obj.co_flags & inspect.CO_COROUTINE: val = await self.run_awaitable(eval(code_obj, self.user_global_ns, self.user_ns))
             else:
                 with self.user_code(): val = eval(code_obj, self.user_global_ns, self.user_ns)
             if is_eval: self._handle_result(val, result)

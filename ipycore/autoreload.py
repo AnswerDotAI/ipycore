@@ -3,18 +3,16 @@
 # Copyright (C) 2008 Pauli Virtanen <pav@iki.fi>
 # Copyright (C) 2012 The IPython Development Team. BSD-3-Clause.
 
-import ast, gc, logging, os, sys, traceback, types, weakref
+import gc, logging, os, sys, traceback, types, weakref
 from importlib import import_module, reload
 from importlib.util import source_from_cache
 
 from . import magic_arguments
 from .magic import Magics, line_magic, magics_class
 
-__all__ = ['AutoreloadMagics', 'ImportFromTracker', 'ModuleReloader', 'superreload',
-           'load_ipython_extension', 'unload_ipython_extension']
+__all__ = ['AutoreloadMagics', 'ModuleReloader', 'superreload', 'load_ipython_extension', 'unload_ipython_extension']
 
 func_attrs = '__code__ __defaults__ __doc__ __closure__ __globals__ __dict__ __kwdefaults__ __annotations__ __type_params__'.split()
-mod_attrs = '__name__ __doc__ __package__ __loader__ __spec__ __file__ __cached__ __builtins__'.split()
 
 
 def update_function(old, new):
@@ -76,53 +74,14 @@ def update_generic(a, b):
     return False
 
 
-class ImportFromTracker:
-    'Track from-imports across cells so %autoreload 3 binds newly added or updated symbols accurately.'
-    def __init__(self, imports_froms: dict, symbol_map: dict):
-        self.imports_froms = imports_froms
-        self.symbol_map = {}
-        for mod_name, mappings in (symbol_map or {}).items():
-            self.symbol_map[mod_name] = {orig: (res[:] if isinstance(res, list) else [res]) for orig, res in mappings.items()}
-
-    def add_import(self, module_name: str, original_name: str, resolved_name: str) -> None:
-        'Record a successful from-import, superseding any conflicting alias for resolved_name.'
-        froms = self.imports_froms.setdefault(module_name, [])
-        smap = self.symbol_map.setdefault(module_name, {})
-        for orig_name, res_names in list(smap.items()):
-            if resolved_name in res_names and orig_name != original_name:
-                res_names.remove(resolved_name)
-                if not res_names:
-                    if orig_name in froms: froms.remove(orig_name)
-                    del smap[orig_name]
-        if original_name not in froms: froms.append(original_name)
-        targets = smap.setdefault(original_name, [])
-        if resolved_name not in targets: targets.append(resolved_name)
+def append_obj(module, d, name, obj):
+    if not (hasattr(obj, '__module__') and obj.__module__ == module.__name__): return
+    try: ref = weakref.ref(obj)
+    except TypeError: return
+    d.setdefault((module.__name__, name), []).append(ref)
 
 
-def append_obj(module, d, name, obj, autoload=False):
-    in_module = hasattr(obj, '__module__') and obj.__module__ == module.__name__
-    if autoload:
-        if not in_module and name in mod_attrs: return False
-    elif not in_module: return False
-    try: d.setdefault((module.__name__, name), []).append(weakref.ref(obj))
-    except TypeError: pass
-    return True
-
-
-def _autoload_new_symbol(module, old_objects, shell, import_from_tracker, name, new_obj):
-    imports_froms = import_from_tracker.imports_froms if import_from_tracker else None
-    symbol_map = import_from_tracker.symbol_map if import_from_tracker else None
-    if shell is None or name == 'Enum' or not append_obj(module, old_objects, name, new_obj, True): return
-    if imports_froms and module.__name__ in imports_froms:
-        allowed = imports_froms[module.__name__]
-        if '*' not in allowed and name not in allowed: return
-    resolved = symbol_map.get(module.__name__, {}).get(name) if symbol_map else None
-    if resolved:
-        for alias in resolved: shell.user_ns[alias] = new_obj
-    else: shell.user_ns[name] = new_obj
-
-
-def superreload(module, reload=reload, old_objects=None, shell=None, import_from_tracker=None):
+def superreload(module, reload=reload, old_objects=None):
     'Reload module and upgrade previously imported functions, methods, classes, and instances in place.'
     if old_objects is None: old_objects = {}
     for name, obj in list(module.__dict__.items()): append_obj(module, old_objects, name, obj)
@@ -137,15 +96,13 @@ def superreload(module, reload=reload, old_objects=None, shell=None, import_from
     except (TypeError, AttributeError, KeyError): pass
 
     try: module = reload(module)
-    except Exception:
+    except BaseException:
         if old_dict is not None: module.__dict__.update(old_dict)
         raise
 
     for name, new_obj in list(module.__dict__.items()):
         key = (module.__name__, name)
-        if key not in old_objects:
-            _autoload_new_symbol(module, old_objects, shell, import_from_tracker, name, new_obj)
-            if key not in old_objects: continue
+        if key not in old_objects: continue
         new_refs = []
         for old_ref in old_objects[key]:
             if (old_obj := old_ref()) is None: continue
@@ -160,14 +117,11 @@ class ModuleReloader:
     'Track module file mtimes and reload changed modules via superreload.'
     enabled = False
     check_all = True
-    autoload_obj = False
 
-    def __init__(self, shell=None):
+    def __init__(self):
         self.failed, self.modules, self.skip_modules = {}, {}, {}
         self.old_objects, self.modules_mtimes = {}, {}
-        self.shell = shell
         self._report = lambda msg: None
-        self.import_from_tracker = ImportFromTracker({}, {})
         self.hide_errors = False
         self.check(check_all=True, do_reload=False)
 
@@ -178,8 +132,6 @@ class ModuleReloader:
     def mark_module_reloadable(self, module_name):
         self.skip_modules.pop(module_name, None)
         self.modules[module_name] = True
-
-    def clear_import_tracker(self): self.import_from_tracker = ImportFromTracker({}, {})
 
     def aimport_module(self, module_name):
         self.mark_module_reloadable(module_name)
@@ -198,11 +150,10 @@ class ModuleReloader:
         try: return py_filename, os.stat(py_filename).st_mtime
         except OSError: return None, None
 
-    def _reload_one(self, modname, mod, py_filename, pymtime, tracker):
+    def _reload_one(self, modname, mod, py_filename, pymtime):
         self._report(f"Reloading '{modname}'.")
         try:
-            if self.autoload_obj: superreload(mod, reload, self.old_objects, self.shell, import_from_tracker=tracker)
-            else: superreload(mod, reload, self.old_objects)
+            superreload(mod, reload, self.old_objects)
             self.failed.pop(py_filename, None)
         except Exception:
             if not self.hide_errors:
@@ -210,11 +161,10 @@ class ModuleReloader:
                 print(f'[autoreload of {modname} failed: {traceback.format_exc(10)}]', file=sys.stderr)
             self.failed[py_filename] = pymtime
 
-    def check(self, check_all=False, do_reload=True, execution_info=None):
+    def check(self, check_all=False, do_reload=True):
         'Check tracked modules for newer mtimes and reload them.'
         if not self.enabled and not check_all: return
         modules = list(sys.modules) if (check_all or self.check_all) else list(self.modules)
-        tracker = self.import_from_tracker if self.import_from_tracker.imports_froms else None
         for modname in modules:
             if modname in self.skip_modules: continue
             m = sys.modules.get(modname)
@@ -226,11 +176,11 @@ class ModuleReloader:
                 continue
             if pymtime <= prev or self.failed.get(py_filename) == pymtime: continue
             self.modules_mtimes[modname] = pymtime
-            if do_reload: self._reload_one(modname, m, py_filename, pymtime, tracker)
+            if do_reload: self._reload_one(modname, m, py_filename, pymtime)
 
 
-_MODE_ALIASES = dict(off='0', explicit='1', all='2', complete='3')
-_MODES = {'0': (False, None, None), '1': (True, False, False), '2': (True, True, False), '3': (True, True, True)}
+_MODE_ALIASES = dict(off='0', explicit='1', all='2')
+_MODES = {'0': (False, None), '1': (True, False), '2': (True, True)}
 
 
 @magics_class
@@ -238,15 +188,14 @@ class AutoreloadMagics(Magics):
     'Line magics %autoreload and %aimport for automatic module reloading.'
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._reloader = ModuleReloader(self.shell)
+        self._reloader = ModuleReloader()
         self._reloader.check_all = False
-        self._reloader.autoload_obj = False
         self.loaded_modules = set(sys.modules)
 
     @line_magic
     @magic_arguments.magic_arguments()
     @magic_arguments.argument('mode', type=str, default='now', nargs='?',
-        help="Mode: ''/'now', '0'/'off', '1'/'explicit', '2'/'all', or '3'/'complete'.")
+        help="Mode: ''/'now', '0'/'off', '1'/'explicit', or '2'/'all'.")
     @magic_arguments.argument('-p', '--print', action='store_true', default=False,
         help='Print autoreload activity to stdout.')
     @magic_arguments.argument('-l', '--log', action='store_true', default=False,
@@ -269,10 +218,9 @@ class AutoreloadMagics(Magics):
         mode = _MODE_ALIASES.get(mode, mode)
         if mode in ('', 'now'): self._reloader.check(True)
         elif mode in _MODES:
-            enabled, check_all, autoload_obj = _MODES[mode]
+            enabled, check_all = _MODES[mode]
             self._reloader.enabled = enabled
             if check_all is not None: self._reloader.check_all = check_all
-            if autoload_obj is not None: self._reloader.autoload_obj = autoload_obj
         else: raise ValueError(f'Unrecognized autoreload mode "{mode}".')
 
     @line_magic
@@ -296,10 +244,6 @@ class AutoreloadMagics(Magics):
             try: self._reloader.check()
             except Exception: pass
 
-    def post_run_cell(self, result):
-        if self._reloader.enabled and self._reloader.autoload_obj and result.success:
-            if result.info and result.info.transformed_cell: self._track_imports_from_code(result.info.transformed_cell)
-
     def post_execute_hook(self):
         newly_loaded = set(sys.modules) - self.loaded_modules
         for modname in newly_loaded:
@@ -307,22 +251,14 @@ class AutoreloadMagics(Magics):
             if pymtime is not None: self._reloader.modules_mtimes[modname] = pymtime
         self.loaded_modules.update(newly_loaded)
 
-    def _track_imports_from_code(self, code: str) -> None:
-        try: tree = ast.parse(code)
-        except (SyntaxError, ValueError): return
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module is not None:
-                for alias in node.names: self._reloader.import_from_tracker.add_import(node.module, alias.name, alias.asname or alias.name)
-
 
 def load_ipython_extension(ip):
-    'Load autoreload magics and register pre_run_cell/post_run_cell/post_execute hooks once on ip.'
+    'Load autoreload magics and register pre_run_cell/post_execute hooks once on ip.'
     if getattr(ip, '_autoreload_magics', None) is not None: return
     auto_reload = AutoreloadMagics(ip)
     ip._autoreload_magics = auto_reload
     ip.register_magics(auto_reload)
     ip.events.register('pre_run_cell', auto_reload.pre_run_cell)
-    ip.events.register('post_run_cell', auto_reload.post_run_cell)
     ip.events.register('post_execute', auto_reload.post_execute_hook)
 
 
@@ -330,9 +266,7 @@ def unload_ipython_extension(ip):
     'Unregister autoreload hooks and magics from ip.'
     auto_reload = getattr(ip, '_autoreload_magics', None)
     if auto_reload is None: return
-    hooks = (('pre_run_cell', auto_reload.pre_run_cell), ('post_run_cell', auto_reload.post_run_cell),
-        ('post_execute', auto_reload.post_execute_hook))
-    for evt, fn in hooks:
+    for evt, fn in (('pre_run_cell', auto_reload.pre_run_cell), ('post_execute', auto_reload.post_execute_hook)):
         try: ip.events.unregister(evt, fn)
         except ValueError: pass
     for name in ('autoreload', 'aimport'): ip.magics['line'].pop(name, None)

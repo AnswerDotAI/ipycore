@@ -3,7 +3,7 @@
 from functools import partial
 from io import BytesIO
 from struct import unpack_from
-import threading
+import threading, weakref
 
 import matplotlib
 from matplotlib import colors, pyplot as plt
@@ -15,7 +15,7 @@ from matplotlib.figure import Figure
 
 from .display import display
 from .install import inline_backend_url
-from .interactiveshell import get_ipython
+from .interactiveshell import _exec_ctx, get_ipython
 
 __all__ = ['FigureCanvas', 'new_figure_manager', 'new_figure_manager_given_figure', 'show', 'flush_figures',
     'print_figure', 'retina_figure', 'select_figure_format', 'configure_inline_support',
@@ -41,10 +41,27 @@ def _ensure_inline(shell):
         if not matplotlib.is_interactive(): matplotlib.interactive(True)
 
 
-def _managers_for(shell):
-    managers = Gcf.get_all_fig_managers()
-    if shell is None: return managers
-    return [m for m in managers if getattr(m, '_ipycore_shell', None) in (None, shell)]
+def _ctx_of(manager):
+    ref = getattr(manager, '_ipycore_ctx', None)
+    return ref() if ref is not None else None
+
+
+def _owner_matches(manager, shell, ctx):
+    sref = getattr(manager, '_ipycore_shell', None)
+    if sref is None: return True
+    if sref() is not shell: return False
+    if ctx is None: return True
+    sess_ref = getattr(manager, '_ipycore_session', None)
+    return (ctx.session is None) if sess_ref is None else (sess_ref() is ctx.session)
+
+
+def _managers_for(shell, ctx):
+    out = []
+    for m in Gcf.get_all_fig_managers():
+        mc = _ctx_of(m)
+        if ctx is not None and mc is ctx: out.append(m)
+        elif (mc is None or not mc._active) and _owner_matches(m, shell, ctx): out.append(m)
+    return out
 
 
 def new_figure_manager(num, *args, FigureClass=Figure, **kwargs): return new_figure_manager_given_figure(num, FigureClass(*args, **kwargs))
@@ -53,11 +70,14 @@ def new_figure_manager(num, *args, FigureClass=Figure, **kwargs): return new_fig
 def new_figure_manager_given_figure(num, figure):
     manager = backend_agg.new_figure_manager_given_figure(num, figure)
     if not hasattr(figure, 'show'): figure.show = lambda *a: display(figure, metadata=_fetch_figure_metadata(figure))
-    shell = get_ipython()
-    manager._ipycore_shell = shell
+    ctx = _exec_ctx.get()
+    shell = ctx.shell if ctx is not None else get_ipython()
+    manager._ipycore_shell = weakref.ref(shell) if shell is not None else None
+    manager._ipycore_ctx = weakref.ref(ctx) if ctx is not None else None
+    manager._ipycore_session = weakref.ref(ctx.session) if ctx is not None and ctx.session is not None else None
     if shell is not None and _current_backend() in _INLINE_BACKENDS: _ensure_inline(shell)
     if matplotlib.is_interactive():
-        if shell is not None: shell._inline_draw_called = True
+        if ctx is not None: ctx.inline_draw_called = True
         else: show._draw_called = True
     return manager
 
@@ -70,11 +90,12 @@ def _fetch_figure_metadata(fig):
 
 
 def show(close=None, block=None):
-    'Publish and optionally close open pyplot figures belonging to the active shell.'
+    'Publish and optionally close open pyplot figures belonging to the active session (excluding other active executions).'
     if close is None: close = _close_figures
-    shell = get_ipython()
+    ctx = _exec_ctx.get()
+    shell = ctx.shell if ctx is not None else get_ipython()
     _ensure_inline(shell)
-    managers = _managers_for(shell)
+    managers = _managers_for(shell, ctx)
     try:
         for manager in managers:
             fig = manager.canvas.figure
@@ -88,16 +109,20 @@ show._draw_called = False
 
 
 def flush_figures():
+    ctx = _exec_ctx.get()
+    if ctx is not None:
+        if not ctx.inline_draw_called: return
+        try: show()
+        except Exception: ctx.shell.showtraceback()
+        finally: ctx.inline_draw_called = False
+        return
+    if not show._draw_called: return
     ip = get_ipython()
-    drawn = show._draw_called or (ip is not None and ip._inline_draw_called)
-    if not drawn: return
     try: show()
     except Exception:
         if ip is None: raise
         ip.showtraceback()
-    finally:
-        if ip is not None: ip._inline_draw_called = False
-        show._draw_called = False
+    finally: show._draw_called = False
 
 
 def print_figure(fig, fmt="png"):

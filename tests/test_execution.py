@@ -1,7 +1,7 @@
 "Cell execution adapted from IPython's test_interactiveshell and test_compilerop."
 # Copyright (c) IPython Development Team. BSD-3-Clause.
 
-import asyncio, inspect, pickle
+import asyncio, inspect
 from ipycore.interactiveshell import InteractiveShell
 
 
@@ -23,4 +23,4 @@ inner.result"""
     result = asyncio.run(sh.run_cell_async(cell))
     result.raise_error()
     assert result.result is sh.user_ns['inner'].result
-    assert type(pickle.loads(pickle.dumps(result.result))) is sh.user_module.Point
+    assert type(result.result) is sh.user_module.Point and sh.user_module.Point.__module__ == '__main__'

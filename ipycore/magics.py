@@ -2,17 +2,17 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import argparse, ast, gc, inspect, os, re, shlex, subprocess, sys, time, timeit
+import argparse, ast, gc, inspect, os, re, shlex, subprocess, sys, time
 from functools import partial
 from getopt import getopt, GetoptError
 from pathlib import Path
 
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
-from .magic import MAGIC_NO_VAR_EXPAND_ATTR, MAGIC_OUTPUT_CAN_BE_SILENCED, MagicsManager
+from .magic import MAGIC_NO_VAR_EXPAND_ATTR, MAGIC_OUTPUT_CAN_BE_SILENCED, MagicsManager, needs_local_scope, no_var_expand
 from .script import arg_split, run_script, script_argv
 from .text import DollarFormatter, SList
-from .timing import TimeitResult, TimeitTemplateFiller, _format_time, clock, clock2
+from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
 
 __all__ = ['MagicsMixin']
 
@@ -46,11 +46,14 @@ def _display_magic(cls, line, cell):
     display(cls(cell))
 
 
+def _maybe_silence(fn, src, res):
+    return None if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and semicolon_at_end_of_expression(src) else res
+
+
 class MagicsMixin:
     _figure_format = 'retina'
     _inline_enabled = False
     _inline_auto = True
-    _inline_draw_called = False
 
     def init_magics(self):
         lines = ('pwd', 'cd', 'env', 'set_env', 'matplotlib', 'config', 'pinfo', 'pinfo2',
@@ -89,6 +92,19 @@ class MagicsMixin:
         try: return formatter.vformat(cmd, [], ns)
         except Exception: return cmd
 
+    def _invoke_magic(self, fn, line, cell, stack_depth):
+        with self.builtin_trap(), self.user_code():
+            if not getattr(fn, MAGIC_NO_VAR_EXPAND_ATTR, False): line = self.var_expand(line, stack_depth)
+            args = (line,) if cell is None else (line, cell)
+            kw = dict(local_ns=sys._getframe(stack_depth).f_locals if cell is None else self.user_ns) if getattr(fn, 'needs_local_scope', False) else {}
+            res = fn(*args, **kw)
+        return res if inspect.isawaitable(res) else _maybe_silence(fn, line if cell is None else cell, res)
+
+    async def _await_magic(self, kind, magic_name, src, res):
+        __tracebackhide__ = True
+        if not inspect.isawaitable(res): return res
+        return _maybe_silence(self.magics[kind].get(magic_name), src, await res)
+
     def run_line_magic(self, magic_name, line, _stack_depth=1):
         fn = self.magics['line'].get(magic_name)
         if fn is None:
@@ -96,21 +112,11 @@ class MagicsMixin:
                 raise UsageError(f'Line magic function `%{magic_name}` not found. A cell magic (%%) must start the cell; remove or move the lines above it.')
             extra = f' (But cell magic `%%{magic_name}` exists, did you mean that instead?)' if self.find_cell_magic(magic_name) else ''
             raise UsageError(f'Line magic function `%{magic_name}` not found{extra}.')
-        with self.builtin_trap(), self.user_code():
-            if not getattr(fn, MAGIC_NO_VAR_EXPAND_ATTR, False): line = self.var_expand(line, _stack_depth)
-            res = fn(line, local_ns=sys._getframe(_stack_depth).f_locals) if getattr(fn, 'needs_local_scope', False) else fn(line)
-        if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and not inspect.isawaitable(res):
-            if semicolon_at_end_of_expression(line): return None
-        return res
+        return self._invoke_magic(fn, line, None, _stack_depth + 1)
 
     async def run_line_magic_async(self, magic_name, line, _stack_depth=1):
         __tracebackhide__ = True
-        res = self.run_line_magic(magic_name, line, _stack_depth + 1)
-        if not inspect.isawaitable(res): return res
-        res = await res
-        fn = self.magics['line'].get(magic_name)
-        if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and semicolon_at_end_of_expression(line): return None
-        return res
+        return await self._await_magic('line', magic_name, line, self.run_line_magic(magic_name, line, _stack_depth + 1))
 
     def run_cell_magic(self, magic_name, line, cell, _stack_depth=1):
         fn = self.magics['cell'].get(magic_name)
@@ -118,21 +124,11 @@ class MagicsMixin:
             extra = f' (But line magic `%{magic_name}` exists, did you mean that instead?)' if self.find_line_magic(magic_name) else ''
             raise UsageError(f'Cell magic `%%{magic_name}` not found{extra}.')
         if not cell: raise UsageError(f'%%{magic_name} is a cell magic, but the cell body is empty.')
-        with self.builtin_trap(), self.user_code():
-            if not getattr(fn, MAGIC_NO_VAR_EXPAND_ATTR, False): line = self.var_expand(line, _stack_depth)
-            res = fn(line, cell, local_ns=self.user_ns) if getattr(fn, 'needs_local_scope', False) else fn(line, cell)
-        if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and not inspect.isawaitable(res):
-            if semicolon_at_end_of_expression(cell): return None
-        return res
+        return self._invoke_magic(fn, line, cell, _stack_depth + 1)
 
     async def run_cell_magic_async(self, magic_name, line, cell, _stack_depth=1):
         __tracebackhide__ = True
-        res = self.run_cell_magic(magic_name, line, cell, _stack_depth + 1)
-        if not inspect.isawaitable(res): return res
-        res = await res
-        fn = self.magics['cell'].get(magic_name)
-        if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and semicolon_at_end_of_expression(cell): return None
-        return res
+        return await self._await_magic('cell', magic_name, cell, self.run_cell_magic(magic_name, line, cell, _stack_depth + 1))
 
     def load_ext(self, module_str):
         'Load an extension by module name.'
@@ -318,6 +314,8 @@ class MagicsMixin:
     def pinfo(self, line): self._pinfo(line, detail_level=0)
     def pinfo2(self, line): self._pinfo(line, detail_level=1)
 
+    @no_var_expand
+    @needs_local_scope
     def timeit(self, line='', cell=None, local_ns=None):
         """Time a statement or cell. On %%timeit the header runs as untimed setup.
 
@@ -328,52 +326,21 @@ class MagicsMixin:
         opts, rest = _opts(args, 'n:r:tcp:qov:')
         stmt = line.split(None, len(args)-len(rest))[-1] if rest else ''
         if not stmt and cell is None: return
-        number = int(opts.get('-n', 0))
-        repeat = int(opts.get('-r', max(timeit.default_repeat, 7)))
-        precision = int(opts.get('-p', 3))
-        timefunc = timeit.default_timer
+        number, repeat, precision = int(opts.get('-n', 0)), int(opts.get('-r', _DEFAULT_REPEAT)), int(opts.get('-p', 3))
+        setup_src = 'pass' if cell is None else self.transform_cell(stmt)
+        stmt_src = self.transform_cell(stmt if cell is None else cell)
+        timefunc = None
         if '-t' in opts: timefunc = time.time
         if '-c' in opts: timefunc = clock
-        timer = timeit.Timer(timer=timefunc)
-        transform, compile = self.transform_cell, self.compile
-        ast_setup = compile.ast_parse('pass' if cell is None else transform(stmt))
-        ast_stmt = compile.ast_parse(transform(stmt if cell is None else cell))
-
-        # A return or break might compile inside the timer but is illegal in a normal cell.
-        compile(ast_setup, '<magic-timeit-setup>', 'exec')
-        compile(ast_stmt, '<magic-timeit-stmt>', 'exec')
-        template = ast.parse('''def inner(_it, _timer):
-    setup
-    _t0 = _timer()
-    for _i in _it:
-        stmt
-    _t1 = _timer()
-    return _t1 - _t0
-''')
-        timing_ast = ast.fix_missing_locations(TimeitTemplateFiller(ast_setup, ast_stmt).visit(template))
-        t0 = clock()
-        code = compile(timing_ast, '<magic-timeit>', 'exec')
-        tc = clock()-t0
-        ns = {}
         glob = self.user_ns if local_ns is None or local_ns is self.user_ns else {**self.user_ns, **local_ns}
-        exec(code, glob, ns)
-        timer.inner = ns['inner']
-
-        if number == 0:
-            for index in range(10):
-                number = 10 ** index
-                if timer.timeit(number) >= 0.2: break
-        runs = timer.repeat(repeat, number)
-        best,worst = min(runs)/number,max(runs)/number
-        result = TimeitResult(number, repeat, best, worst, runs, tc, precision)
-        if '-q' not in opts:
-            if worst > 4*best and best > 0 and worst > 1e-6:
-                print(f'The slowest run took {worst/best:.2f} times longer than the fastest. This could mean that an intermediate result is being cached.')
-            print(result)
-            if tc > 0.1: print(f'Compiler time: {tc:.2f} s')
+        timer, tc = _compile_timer(self.compile, setup_src, stmt_src, glob, timefunc)
+        result = _run_timer(timer, number, repeat, tc, precision)
+        if '-q' not in opts: _print_timeit(result)
         if '-v' in opts: self.user_ns[opts['-v']] = result
         if '-o' in opts: return result
 
+    @no_var_expand
+    @needs_local_scope
     def time(self, line='', cell=None, local_ns=None):
         'Print CPU and wall time and return the last expression; --no-raise-error suppresses ordinary runtime exceptions.'
         try: opts, extra = _time_args.parse_known_args(arg_split(line, strict=False))
@@ -399,6 +366,3 @@ class MagicsMixin:
         print(f'Wall time: {_format_time(time.perf_counter()-wall)}')
         if error is not None: raise error
         if not semicolon_at_end_of_expression(src): return out
-
-    timeit._ipython_magic_no_var_expand = time._ipython_magic_no_var_expand = True
-    timeit.needs_local_scope = time.needs_local_scope = True

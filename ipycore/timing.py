@@ -2,9 +2,19 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import ast, math, sys, time
+import ast, math, sys, time, timeit
 
 __all__ = ['TimeitResult', 'TimeitTemplateFiller', 'clock', 'clock2']
+
+_DEFAULT_REPEAT = max(timeit.default_repeat, 7)
+
+_TIMEIT_TEMPLATE = r'''def inner(_it, _timer):
+    setup
+    _t0 = _timer()
+    for _i in _it:
+        stmt
+    _t1 = _timer()
+    return _t1 - _t0'''
 
 # From IPython.utils.timing: clock2 measures user and system CPU time separately on Unix.
 try: from resource import getrusage, RUSAGE_SELF
@@ -88,6 +98,39 @@ class TimeitTemplateFiller(ast.NodeTransformer):
         "Fill in the statement to be timed"
         if getattr(getattr(node.body[0], 'value', None), 'id', None) == 'stmt': node.body = self.ast_stmt.body
         return node
+
+
+def _compile_timer(compiler, setup_src, stmt_src, glob, timefunc=None):
+    ast_setup, ast_stmt = compiler.ast_parse(setup_src), compiler.ast_parse(stmt_src)
+    # A return or break might compile inside the timer but is illegal in a normal cell.
+    compiler(ast_setup, '<magic-timeit-setup>', 'exec')
+    compiler(ast_stmt, '<magic-timeit-stmt>', 'exec')
+    timing_ast = ast.fix_missing_locations(TimeitTemplateFiller(ast_setup, ast_stmt).visit(ast.parse(_TIMEIT_TEMPLATE)))
+    t0 = clock()
+    code = compiler(timing_ast, '<magic-timeit>', 'exec')
+    tc = clock() - t0
+    ns = {}
+    exec(code, glob, ns)
+    timer = timeit.Timer(timer=timefunc or timeit.default_timer)
+    timer.inner = ns['inner']
+    return timer, tc
+
+
+def _run_timer(timer, number, repeat, tc, precision):
+    if number == 0:
+        for index in range(10):
+            number = 10 ** index
+            if timer.timeit(number) >= 0.2: break
+    runs = timer.repeat(repeat, number)
+    best, worst = min(runs) / number, max(runs) / number
+    return TimeitResult(number, repeat, best, worst, runs, tc, precision)
+
+
+def _print_timeit(result):
+    if result.worst > 4 * result.best and result.best > 0 and result.worst > 1e-6:
+        print(f'The slowest run took {result.worst/result.best:.2f} times longer than the fastest. This could mean that an intermediate result is being cached.')
+    print(result)
+    if result.compile_time > 0.1: print(f'Compiler time: {result.compile_time:.2f} s')
 
 
 def _format_time(timespan, precision=3):

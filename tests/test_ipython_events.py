@@ -7,11 +7,12 @@ from unittest.mock import Mock
 def em(ip): return ip.events
 
 
-@pytest.mark.parametrize('exc', [ValueError, KeyboardInterrupt])
-def test_cb_error(em, exc, capsys):
-    em.register('pre_execute', Mock(side_effect=exc))
+def test_cb_error(em, capsys):
+    em.register('pre_execute', Mock(side_effect=ValueError))
     em.trigger('pre_execute')
     assert 'Error in callback' in capsys.readouterr().out
+    em.register('pre_execute', Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt): em.trigger('pre_execute')
 
 
 def test_register_unregister(em):

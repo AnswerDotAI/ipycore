@@ -64,11 +64,11 @@ class HistoryManager:
             if self.shell is None: return
             ns = self.shell.user_ns
             if result is self.output_hist: return
-            if len(self.output_hist) >= self.cache_size: self._cull_cache()
             update_unders = all(ns.get(k) is getattr(self, k) for k in ('_', '__', '___') if k in ns)
             self.___, self.__, self._ = self.__, self._, result
             if '_' not in builtins.__dict__ and update_unders: ns['_'], ns['__'], ns['___'] = self._, self.__, self.___
             if slot is not None:
+                if slot not in self.output_hist and len(self.output_hist) >= self.cache_size: self._cull_cache()
                 self.output_hist[slot] = result
                 ns[f'_{slot}'] = result
 

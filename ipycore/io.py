@@ -215,6 +215,7 @@ def _install_thread_hooks():
         orig_start = threading.Thread.start
 
         def _start(thread):
+            if not _sinks.get(): return orig_start(thread)
             ctx = contextvars.copy_context()
             orig_run = thread.run
 
@@ -233,6 +234,7 @@ def _install_thread_hooks():
         orig_submit = ThreadPoolExecutor.submit
 
         def _submit(executor, fn, /, *args, **kwargs):
+            if not _sinks.get(): return orig_submit(executor, fn, *args, **kwargs)
             ctx = contextvars.copy_context()
             return contextvars.Context().run(orig_submit, executor, functools.partial(ctx.run, fn), *args, **kwargs)
 
@@ -282,9 +284,9 @@ def active_display_sink() -> IOSink:
 
 @contextmanager
 def use_sink(sink: IOSink):
-    """Push an IOSink onto the ContextVar stack for the current execution and any spawned threads.
+    """Push an IOSink onto the ContextVar stack for the current execution and any threads spawned while active.
 
-    Nested capture/redirection and concurrent ipycore captures are isolated; concurrent process-global redirection (e.g. redirect_stdout in another thread) is unsupported, but will not corrupt globals."""
+    Nested capture/redirection and concurrent ipycore captures are isolated; concurrent process-global redirection (e.g. redirect_stdout in another thread) is unsupported, though exiting will not leave globals pointing at a stale proxy."""
     _install_thread_hooks()
     wrapped = []
     try:

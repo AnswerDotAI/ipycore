@@ -13,8 +13,10 @@ VERSION = '8.24.0'
 
 def inline_backend_url() -> str:
     'Return the inline Matplotlib backend URL without importing Matplotlib.'
-    if 'matplotlib_inline' in sys.modules and sys.modules['matplotlib_inline'] is None: return 'module://ipycore.inline'
-    if PathFinder.find_spec('matplotlib_inline') is not None and PathFinder.find_spec('IPython') is not None:
+    if (getattr(sys.modules.get('IPython'), '_ipycore', False)
+        and getattr(sys.modules.get('matplotlib_inline'), '_ipycore', False)
+        and PathFinder.find_spec('matplotlib_inline') is not None
+        and PathFinder.find_spec('IPython') is not None):
         return 'module://matplotlib_inline.backend_inline'
     return 'module://ipycore.inline'
 

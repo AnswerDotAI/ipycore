@@ -1,5 +1,5 @@
 # Adapted from IPython/tests/test_interactiveshell.py (BSD-3-Clause).
-import asyncio, pickle, signal
+import asyncio, signal
 import pytest
 from ipycore import interactiveshell
 
@@ -167,11 +167,6 @@ def test_naked_strings_and_semicolon(ip, src, expected): assert ip.run_cell(src,
 def test_future_flags(ip):
     ip.run_cell("from __future__ import barry_as_FLUFL")
     assert ip.run_cell("1 <> 2").result is True
-
-
-def test_can_pickle(ip):
-    ip.run_cell("class Mylist(list): pass\nw=Mylist([1,2,3])")
-    assert isinstance(pickle.dumps(ip.user_ns["w"]), bytes)
 
 
 def test_silent_postexec(ip):

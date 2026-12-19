@@ -26,6 +26,6 @@ class EventManager:
             for func in cbs:
                 try:
                     with user_code(): func(*args, **kwargs)
-                except (Exception, KeyboardInterrupt):
+                except Exception:
                     print(f'Error in callback {func} (for {event}):')
                     if self.shell is not None: self.shell.showtraceback()

@@ -1,8 +1,7 @@
-'Tests for lazy core autoreload extension (modes 0-3, superreload, aimport, and ImportFromTracker).'
+'Tests for lazy core autoreload extension (modes 0-2, superreload, and aimport).'
 # Adapted from IPython/tests/test_zzz_autoreload.py (BSD-3-Clause).
 
 import importlib, logging, logging.handlers, os, pickle, sys, textwrap
-from io import StringIO
 
 import pytest
 
@@ -44,20 +43,20 @@ def ar_env(tmp_path, monkeypatch):
 def test_autoreload_load_unload_reload_once(ar_env):
     sh, _ = ar_env
     sh.run_cell('%load_ext autoreload').raise_error()
-    evts = ('pre_run_cell', 'post_run_cell', 'post_execute')
-    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1, 1]
+    evts = ('pre_run_cell', 'post_execute')
+    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1]
 
     # Direct repeat load_ipython_extension must not duplicate callbacks.
     import ipycore.autoreload as ar_mod
     ar_mod.load_ipython_extension(sh)
-    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1, 1]
+    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1]
 
     sh.run_cell('%reload_ext autoreload').raise_error()
-    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1, 1]
+    assert [len(sh.events.callbacks[e]) for e in evts] == [1, 1]
 
     sh.run_cell('%unload_ext autoreload').raise_error()
     assert 'autoreload' not in sh.magics['line']
-    assert [len(sh.events.callbacks[e]) for e in evts] == [0, 0, 0]
+    assert [len(sh.events.callbacks[e]) for e in evts] == [0, 0]
 
 
 def test_autoreload_mode2_superreload_class_function_enum_and_error(ar_env, capsys):
@@ -128,9 +127,8 @@ def test_autoreload_mode1_aimport_modes_and_reporting(ar_env, capsys):
     sh.run_cell(f'%aimport {mod_name}').raise_error()
     assert mod_name in sh.user_ns and sh.user_ns[mod_name].val == 1
 
-    stream = StringIO()
-    sh._autoreload_magics.aimport('', stream=stream)
-    assert f'Modules to reload:\n{mod_name}' in stream.getvalue()
+    sh.run_cell('%aimport').raise_error()
+    assert f'Modules to reload:\n{mod_name}' in capsys.readouterr().out
 
     # Print and log verbosity plus --full / 2- compatibility flags.
     logger = logging.getLogger('autoreload')
@@ -156,27 +154,10 @@ def test_autoreload_mode1_aimport_modes_and_reporting(ar_env, capsys):
     sh.run_cell('%autoreload now').raise_error()
     assert sh.user_ns[mod_name].val == 3
 
-    res = sh.run_cell('%autoreload invalid_mode')
-    assert isinstance(res.error_in_exec, ValueError)
+    for bad in ('invalid_mode', '3', 'complete'): assert isinstance(sh.run_cell(f'%autoreload {bad}').error, ValueError)
 
-
-def test_autoreload_mode3_complete_and_import_conflicts(ar_env):
-    sh, mods = ar_env
-    sh.run_cell('%load_ext autoreload').raise_error()
-    sh.run_cell('%autoreload complete').raise_error()
-
-    # 1. Wildcard import autoloads newly added symbols.
-    star_mod, star_path = mods.new('def f1(): return 1\n')
-    sh.run_cell(f'from {star_mod} import *').raise_error()
-    mods.rewrite(star_path, 'def f1(): return 10\ndef f2(): return 20\nnum = 5\n')
-    assert sh.run_cell('f1(), f2(), num').result == (10, 20, 5)
-
-    # 2. Explicit import does not leak unrelated symbols, and alias conflicts resolve to most recent import.
-    c_mod, c_path = mods.new('foo = "orig_foo"\nbar = "orig_bar"\n')
-    sh.run_cell(f'from {c_mod} import foo as bar').raise_error()
-    assert sh.user_ns['bar'] == 'orig_foo'
-    sh.run_cell(f'from {c_mod} import bar').raise_error()
-    assert sh.user_ns['bar'] == 'orig_bar'
-    mods.rewrite(c_path, 'foo = "new_foo"\nbar = "new_bar"\nextra = 99\n')
-    sh.run_cell('pass').raise_error()
-    assert sh.user_ns['bar'] == 'new_bar' and 'extra' not in sh.user_ns
+    # KeyboardInterrupt during superreload restores module.__dict__ cleanly.
+    from ipycore.autoreload import superreload
+    mod = sys.modules[mod_name]
+    with pytest.raises(KeyboardInterrupt): superreload(mod, reload=lambda m: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert mod.val == 3

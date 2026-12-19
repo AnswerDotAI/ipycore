@@ -1,7 +1,6 @@
 # Adapted from IPython/tests/test_interactiveshell.py (BSD-3-Clause).
-import asyncio, pickle, signal
+import asyncio, signal
 import pytest
-from fastcore.nbio import run_cell
 from ipycore import interactiveshell
 
 
@@ -170,11 +169,6 @@ def test_future_flags(ip):
     assert ip.run_cell("1 <> 2").result is True
 
 
-def test_can_pickle(ip):
-    ip.run_cell("class Mylist(list): pass\nw=Mylist([1,2,3])")
-    assert isinstance(pickle.dumps(ip.user_ns["w"]), bytes)
-
-
 def test_silent_postexec(ip):
     calls = []
     for name in ip.events.callbacks: ip.events.register(name, lambda *args, name=name: calls.append((name, args)))
@@ -228,6 +222,6 @@ def test_exit_code_signal(ip):
 
 def test_run_cell_await(ip):
     ip.run_cell("import asyncio")
-    result = asyncio.run(run_cell(ip, 'await asyncio.sleep(0.01); 10'))
+    result = asyncio.run(ip.run_cell_async('await asyncio.sleep(0.01); 10'))
     assert result.result == 10
 

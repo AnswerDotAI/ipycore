@@ -6,12 +6,11 @@ from textwrap import dedent, indent
 import pytest
 
 import asyncio
-from fastcore.nbio import run_cell
 
 
 @pytest.fixture
 def iprc(ip):
-    def run(source): return asyncio.run(run_cell(ip, dedent(source))).raise_error()
+    def run(source): return asyncio.run(ip.run_cell_async(dedent(source))).raise_error()
     return run
 
 

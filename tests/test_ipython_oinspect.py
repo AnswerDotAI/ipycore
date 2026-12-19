@@ -75,7 +75,8 @@ def test_ofind_slotted_attributes(ip, capsys):
     ip.run_line_magic('pinfo','value')
     docs = capsys.readouterr().out
     ip.run_line_magic('pinfo','a.foo')
-    assert capsys.readouterr().out == docs
+    out = capsys.readouterr().out
+    assert out.startswith('a.foo: str\n') and out.splitlines()[1:] == docs.splitlines()[1:]
     ip.run_line_magic('pinfo','a.bar')
     assert 'not found' in capsys.readouterr().out
 

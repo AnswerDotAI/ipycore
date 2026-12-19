@@ -90,36 +90,23 @@ def test_leading_indent_comment(sample, expected):
         keepends=True)
 
 
-LEADING_EMPTY_LINES = (
+CELL_MAGIC_WITH_LEAD = (
     """\
-    \t
 
-if True:
-    a = 3
-
-b = 4
+# explain
+%%foo arg
+body 1
 """,
     """\
-if True:
-    a = 3
 
-b = 4
-""")
-
-ONLY_EMPTY_LINES = (
-    """\
-    \t
-
-""",
-    """\
-    \t
-
+# explain
+get_ipython().run_cell_magic('foo', 'arg', 'body 1\\n')
 """)
 
 
-@pytest.mark.parametrize("sample,expected", [LEADING_EMPTY_LINES, ONLY_EMPTY_LINES])
-def test_leading_empty_lines(sample, expected):
-    assert ipt2.leading_empty_lines(sample.splitlines(keepends=True)) == expected.splitlines(keepends=True)
+def test_cell_magic_preserves_leading_lines():
+    sample, expected = CELL_MAGIC_WITH_LEAD
+    assert ipt2.cell_magic(sample.splitlines(keepends=True)) == expected.splitlines(keepends=True)
 
 
 CRLF_MAGIC = (["%%ls\r\n"], ["get_ipython().run_cell_magic('ls', '', '')\n"])

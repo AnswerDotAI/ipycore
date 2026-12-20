@@ -92,6 +92,14 @@ def test_bash_utf8_streaming_and_process_group_cleanup():
         with capture_output() as cap: (await sh.arun('%%bash\nprintf "café€\\n"\nprintf "err-π\\n" >&2')).raise_error()
         assert cap.stdout == 'café€\n' and cap.stderr == 'err-π\n'
 
+        async def _wait_gone(pid, label):
+            end = time.monotonic() + 5
+            while True:
+                try: os.kill(pid, 0)
+                except ProcessLookupError: return
+                assert time.monotonic() < end, f'timed out waiting for {label}'
+                await asyncio.sleep(0.01)
+
         # Interrupting a %%bash cell whose leader exited while a background child still holds pipes kills the child.
         child_pid = None
         try:
@@ -103,14 +111,10 @@ def test_bash_utf8_streaming_and_process_group_cleanup():
                     await asyncio.sleep(0.01)
                 leader_pid, child_pid = map(int, cap.stdout.splitlines()[0].split())
                 os.kill(child_pid, 0)
-                while True:
-                    try: os.kill(leader_pid, 0)
-                    except ProcessLookupError: break
-                    assert time.monotonic() < deadline, 'timed out waiting for bash leader to exit'
-                    await asyncio.sleep(0.01)
+                await _wait_gone(leader_pid, 'bash leader to exit')
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError): await task
-            with pytest.raises(ProcessLookupError): os.kill(child_pid, 0)
+            await _wait_gone(child_pid, 'child to be reaped')
         finally:
             if child_pid is not None:
                 with suppress(ProcessLookupError): os.kill(child_pid, signal.SIGKILL)

@@ -9,6 +9,7 @@ from io import StringIO
 from types import ModuleType
 
 from fastcore.basics import store_attr
+from fastcore.pyparse import PySource
 
 from .compat import ExecutionInfo, IPythonCompat, ResultCompat, _Hooks
 from .compilerop import CachingCompiler
@@ -129,21 +130,18 @@ def _is_plain_exc(etype, evalue, check_chain) -> bool:
 
 def _tokens_for_semicolon(src):
     'Tokenize transformed source once so per-expression semicolon suppression handles Unicode and multiline expressions.'
-    if not src: return [], []
-    lines = src.splitlines(keepends=True)
     toks = []
     try:
         for tok in tokenize.generate_tokens(StringIO(src).readline):
             if tok.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.INDENT, tokenize.DEDENT): toks.append(tok)
     except (tokenize.TokenError, IndentationError): pass
-    return lines, toks
+    return PySource(src), toks
 
 
-def _followed_by_semicolon(node, lines, toks):
+def _followed_by_semicolon(node, src, toks):
     ln, col = getattr(node, 'end_lineno', None), getattr(node, 'end_col_offset', None)
-    if ln is None or col is None or ln < 1 or ln > len(lines): return False
-    char_col = len(lines[ln - 1].encode('utf-8')[:col].decode('utf-8'))
-    end_pos = (ln, char_col)
+    if ln is None or col is None or not 1<=ln<=len(src.lines): return False
+    end_pos = (ln, src.char_col(ln, col))
     for tok in toks:
         if tok.start < end_pos: continue
         if tok.type == tokenize.OP and tok.string == ')': continue
@@ -587,9 +585,9 @@ class Shell(IPythonCompat):
     async def run_ast_nodes(self, nodelist, cell_name, interactivity, compiler, result):
         if not nodelist: return
         nodelist, eval_idxs = _prepare_ast_nodes(nodelist, interactivity)
-        lines, toks = _tokens_for_semicolon(result.info.transformed_cell or '') if eval_idxs else ([], [])
+        src, toks = _tokens_for_semicolon(result.info.transformed_cell or '') if eval_idxs else (None, ())
         for idx, node in enumerate(nodelist):
-            is_eval = idx in eval_idxs and not _followed_by_semicolon(node, lines, toks)
+            is_eval = idx in eval_idxs and not _followed_by_semicolon(node, src, toks)
             mod, mode = (ast.Expression(node.value), 'eval') if is_eval else (ast.Module([node], []), 'exec')
             with self.user_code(): code = compiler(mod, cell_name, mode)
             if await self.run_code(code, result, is_eval=is_eval): return

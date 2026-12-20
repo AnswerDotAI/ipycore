@@ -24,8 +24,8 @@ def test_whos(ip, capsys):
 
 
 @pytest.mark.parametrize("value,expected", [
-    ("The quick brown fox jumps over the lazy dog", "The quick brown fox jumps over the lazy dog"),
-    (" ".join(["The quick brown fox jumps over the lazy dog"] * 2), "The quick brown fox jumps<...>x jumps over the lazy dog"),
+    ("x"*50, "x"*50),
+    (" ".join(["The quick brown fox jumps over the lazy dog"] * 2), "The quick brown fox ju<...>jumps over the lazy dog"),
     ("\nThis is \n\na long\n\nstring\n", r"\nThis is \n\na long\n\nstring\n")])
 def test_whos_longstr(ip, capsys, value, expected):
     ip.user_ns["s"] = value

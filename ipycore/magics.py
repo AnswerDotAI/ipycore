@@ -9,6 +9,7 @@ from getopt import getopt, GetoptError
 from pathlib import Path
 from subprocess import CalledProcessError, DEVNULL, PIPE, STDOUT
 from fastcore.aio import aproc, aiter_text
+from fastcore.xtras import trunc_ctr
 
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
@@ -211,8 +212,7 @@ class BuiltinMagics:
             else:
                 try: info = str(val)
                 except Exception: info = f'<object with id {id(val)} (str() failed)>'
-                info = info.replace('\n', r'\n')
-                if len(info) >= 50: info = info[:25] + '<...>' + info[-25:]
+                info = trunc_ctr(info.replace('\n', r'\n'), 50, marker='<...>')
             print(f'{name:<{nw}}{typ:<{tw}} {info}')
 
     async def _script(self, shell_bin, line, cell):

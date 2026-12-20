@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.1
+
+### Breaking Changes
+
+- Introduce native Shell, Session, RunResult, and transform APIs with IPython compatibility ([#2](https://github.com/AnswerDotAI/ipycore/pull/2)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.0
 
 ### New Features

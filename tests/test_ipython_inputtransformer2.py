@@ -1,8 +1,8 @@
 # Adapted from IPython/tests/test_inputtransformer2.py (BSD-3-Clause).
-import pytest
+import sys, pytest
 
-from ipycore import inputtransformer2 as ipt2
-from ipycore.inputtransformer2 import _find_assign_op, make_tokens_by_line
+from ipycore import transform as ipt2
+from ipycore.transform import _find_assign_op, make_tokens_by_line
 
 MULTILINE_MAGIC = (
     """\
@@ -65,7 +65,7 @@ g()
     (2, 4),
     """\
 a = f()
-b = get_ipython().getoutput('foo    bar')
+b = await get_ipython().getoutput('foo    bar')
 g()
 """.splitlines(
     keepends=True))
@@ -85,7 +85,7 @@ def test():
 def test():
   for i in range(1):
     print(i)
-  res =get_ipython().getoutput(\' ls\')
+  res =await get_ipython().getoutput(\' ls\')
 """.splitlines(
     keepends=True))
 
@@ -260,3 +260,37 @@ def test_null_cleanup_transformer():
     manager = ipt2.TransformerManager()
     manager.cleanup_transforms.insert(0, null_cleanup_transformer)
     assert manager.transform_cell("") == ""
+
+
+@pytest.mark.parametrize('code,status,indent', [
+    ('for a in range(5):\n    if a > 0:', 'incomplete', 8),
+    ('raise = 2', 'invalid', None),
+    ('a = [1,\n2,', 'incomplete', 0),
+    ('(\n))', 'invalid', None) if sys.version_info >= (3,12) else ('(\n))', 'incomplete', 0),
+    ('\\\r\n', 'incomplete', 0),
+    ("a = '''\n   hi", 'incomplete', 3),
+    ('def a():\n x=1\n global x', 'invalid', None),
+    (r'a \ ', 'invalid', None),
+    ('1\\\n+2', 'complete', None),
+    ('if True:\n    a=1', 'incomplete', 4),
+    ('if True:\n    a=1\n', 'complete', None),
+    ('if True:\n    a=1\n    ', 'complete', None),
+    ('def f():\n  x=0\n  \\\n  ', 'incomplete', 2),
+    ('def foo():\n    """', 'incomplete', 4),
+    ('async with example:\n    pass', 'incomplete', 4),
+    ('async with example:\n    pass\n    ', 'complete', None)])
+def test_check_complete(code, status, indent): assert ipt2.TransformerManager().check_complete(code) == (status, indent)
+
+
+@pytest.mark.parametrize('code', [')', ']', '}', ')(', '][', '}{', ']()(', '())(', ')[](', '()]('])
+def test_sunken_brackets(code): assert ipt2.TransformerManager().check_complete(code) == ('invalid', None)
+
+
+@pytest.mark.parametrize('stage', ['cleanup_transforms', 'line_transforms'])
+def test_check_complete_skips_side_effects(stage):
+    def reject(lines): raise RuntimeError('side effect')
+    reject.has_side_effects = True
+    manager = ipt2.TransformerManager()
+    getattr(manager, stage).insert(0, reject)
+    assert manager.check_complete('a=1\n') == ('complete', None)
+    with pytest.raises(RuntimeError, match='side effect'): manager.transform_cell('a=1\n')

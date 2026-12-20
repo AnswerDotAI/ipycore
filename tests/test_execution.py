@@ -2,11 +2,11 @@
 # Copyright (c) IPython Development Team. BSD-3-Clause.
 
 import asyncio, inspect
-from ipycore.interactiveshell import InteractiveShell
+from ipycore import Shell
 
 
 def test_compiler_remembers_futures_and_cell_source():
-    sh = InteractiveShell()
+    sh = Shell()
     sh.run_cell('from __future__ import barry_as_FLUFL').raise_error()
     src = 'def different(π, x):\n    return π <> x'
     sh.run_cell(src).raise_error()
@@ -16,7 +16,7 @@ def test_compiler_remembers_futures_and_cell_source():
 
 
 def test_nested_cell_preserves_outer_result_and_module():
-    sh = InteractiveShell()
+    sh = Shell()
     sh.run_cell('class Point: pass').raise_error()
     cell = """inner = await get_ipython().run_cell_async('Point()')
 inner.result"""

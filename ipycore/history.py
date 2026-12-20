@@ -27,7 +27,9 @@ class HistoryManager:
         'Expose In/Out/_ih/_oh/_dh and recent-input aliases in user_ns and mark them hidden.'
         ns = dict(In=self.input_hist_parsed, _ih=self.input_hist_parsed, Out=self.output_hist, _oh=self.output_hist,
             _dh=self.dir_hist, _i=self._i, _ii=self._ii, _iii=self._iii)
-        if self.cache_size: ns.update(_=self._, __=self.__, ___=self.___)
+        if self.cache_size:
+            for k in ('_', '__', '___'):
+                if k not in user_ns and k not in vars(builtins): ns[k] = getattr(self, k)
         user_ns.update(ns)
         user_ns_hidden.update(ns)
 
@@ -41,7 +43,7 @@ class HistoryManager:
             slot = len(self.input_hist_raw) - 1
             self._iii, self._ii, self._i, self._i00 = self._ii, self._i, self._i00, raw
             if self.shell is not None:
-                ns = self.shell.user_ns
+                ns = self.shell.ns
                 ns['_i'], ns['_ii'], ns['_iii'] = self._i, self._ii, self._iii
                 ns[f'_i{slot}'] = raw
             return slot
@@ -50,7 +52,7 @@ class HistoryManager:
         'Evict the oldest 20% of cached output objects once cache_size is reached.'
         if not self.output_hist: return
         n = max(1, len(self.output_hist) // 5)
-        ns = self.shell.user_ns if self.shell is not None else None
+        ns = self.shell.ns if self.shell is not None else None
         for slot in sorted(self.output_hist)[:n]:
             self.output_hist.pop(slot, None)
             self.output_hist_reprs.pop(slot, None)
@@ -62,11 +64,13 @@ class HistoryManager:
             if not self.cache_size: return
             if repr_str is not None and slot is not None: self.output_hist_reprs[slot] = repr_str
             if self.shell is None: return
-            ns = self.shell.user_ns
+            ns = self.shell.ns
             if result is self.output_hist: return
-            update_unders = all(ns.get(k) is getattr(self, k) for k in ('_', '__', '___') if k in ns)
-            self.___, self.__, self._ = self.__, self._, result
-            if '_' not in builtins.__dict__ and update_unders: ns['_'], ns['__'], ns['___'] = self._, self.__, self.___
+            if '_' in vars(builtins):
+                if ns.get('_') is self._: del ns['_']
+            elif all(ns[k] is getattr(self, k) for k in ('_', '__', '___') if k in ns):
+                self.___, self.__, self._ = self.__, self._, result
+                ns['_'], ns['__'], ns['___'] = self._, self.__, self.___
             if slot is not None:
                 if slot not in self.output_hist and len(self.output_hist) >= self.cache_size: self._cull_cache()
                 self.output_hist[slot] = result
@@ -87,9 +91,8 @@ class HistoryManager:
     def get_range(self, session=0, start=1, stop=None, raw=True, output=False):
         with self._lock:
             if session not in (0, self.session_number): return []
-            hi = len(self.input_hist_raw) if stop is None else min(stop, len(self.input_hist_raw))
-            lo = max(1, start)
-            return [self._format_entry(s, raw, output) for s in range(lo, max(lo, hi))]
+            slots = range(len(self.input_hist_raw))[start:stop]
+            return [self._format_entry(s, raw, output) for s in slots if s]
 
     def search(self, pattern='*', raw=True, search_raw=True, output=False, n=None, unique=False):
         with self._lock:

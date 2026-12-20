@@ -7,7 +7,7 @@ from getopt import GetoptError, getopt
 from fastcore.basics import AttrDict
 
 from .error import UsageError
-from .script import arg_split
+from .script import _split_args
 
 __all__ = [
     'MAGIC_NO_VAR_EXPAND_ATTR', 'MAGIC_OUTPUT_CAN_BE_SILENCED',
@@ -87,9 +87,9 @@ def _resolve_active_shell(caller):
         if fn is not None:
             ip = fn()
             if ip is not None: return ip
-            raise NameError('Decorator requires an active InteractiveShell from get_ipython()')
-    from .interactiveshell import get_ipython
-    if (ip := get_ipython()) is not None: return ip
+            raise NameError('Decorator requires an active Shell from get_ipython()')
+    from .shell import active_shell
+    if (ip := active_shell()) is not None: return ip
     raise NameError('Decorator can only run in context where `get_ipython` exists')
 
 
@@ -144,17 +144,16 @@ class Magics:
         mode = kwargs.get('mode', 'string')
         if mode not in ('string', 'list'): raise ValueError(f'incorrect mode given: {mode}')
         list_all, posix, strict = kwargs.get('list_all', False), kwargs.get('posix', os.name == 'posix'), kwargs.get('strict', True)
-        preserve_non_opts = kwargs.get('preserve_non_opts', False)
-        remainder, odict, args = arg_str, {}, arg_str.split()
-        if args:
-            try: opts, args = getopt(arg_split(arg_str, posix, strict), opt_str, long_opts)
-            except GetoptError as e:
-                allowed = ' '.join(('', *long_opts)) if long_opts else ''
-                raise UsageError(f'{e.msg} (allowed: "{opt_str}"{allowed})') from e
-            for o, a in opts:
-                if mode == 'string' and preserve_non_opts: remainder = remainder.replace(o, '', 1).replace(a, '', 1)
-                _store_opt(odict, o, a, list_all)
-        if mode == 'string': args = remainder.lstrip() if preserve_non_opts else ' '.join(args)
+        tokens, offsets = _split_args(arg_str, posix, strict)
+        try: opts, args = getopt(tokens, opt_str, long_opts)
+        except GetoptError as e:
+            allowed = ' '.join(('', *long_opts)) if long_opts else ''
+            raise UsageError(f'{e.msg} (allowed: "{opt_str}"{allowed})') from e
+        odict = {}
+        for o, a in opts: _store_opt(odict, o, a, list_all)
+        if mode == 'string':
+            if kwargs.get('preserve_non_opts'): args = arg_str[offsets[len(tokens)-len(args)]:].lstrip()
+            else: args = ' '.join(args)
         return AttrDict(odict), args
 
 

@@ -1,26 +1,28 @@
 # ipycore
 
-Lightweight in-process `InteractiveShell` replacement for Python without requiring IPython, traitlets, or a Jupyter server.
+Lightweight in-process Python execution shell with composable sessions, sinks, and IPython compatibility, without requiring IPython, traitlets, or a Jupyter server.
 
-`ipycore` brings IPython cell execution, `%` and `%%` magics, `!` shell escapes, rich display formatting, inline Matplotlib rendering, and input transformation to Python programs, notebook runners, and kernels.
+`ipycore` brings interactive cell execution, `%` and `%%` magics, `!` shell escapes, rich display formatting, inline Matplotlib rendering, and notebook syntax transformation to Python programs, notebook runners, and kernels.
 
 ## Using ipycore
 
-Create an `InteractiveShell` to run cells with persistent namespace state across executions:
+Create a `Shell` to run cells with persistent namespace state across executions:
 
 ```python
-from ipycore import InteractiveShell
+from ipycore import Shell, capture_output
 
-ip = InteractiveShell()
-ip.run_cell("x = 6")
-r = ip.run_cell("x * 7")
-r.raise_error()
-assert r.result == 42
+sh = Shell()
+with capture_output() as cap:
+    sh.run('x = 6; print("hi")')
+    r = sh.run('x * 7')
+
+assert r.ok and r.value == 42
+assert cap.stdout == 'hi\n'
 ```
 
-`run_cell` displays the result as an interactive shell would and records any exception on the returned `ExecutionResult`. Call `raise_error()` to re-raise it. For code using top-level `await`, run `await ip.run_cell_async(source)` on an active event loop.
+`run` displays expression results as an interactive shell would and records any exception on the returned `RunResult` (`r.value`, `r.error`, `r.ok`, `r.count`, `r.traceback`). Call `r.raise_error()` to re-raise it. For code using top-level `await`, run `await sh.arun(source)` on an active event loop.
 
-Run `%lsmagic` in a cell to list available line and cell magics (`%timeit`, `%%capture`, `%%writefile`, `%run`, `%matplotlib inline`, and others). Use `TransformerManager` from `ipycore.inputtransformer2` to translate IPython syntax to Python without executing it.
+Run `%lsmagic` in a cell to list available line and cell magics (`%timeit`, `%%capture`, `%%writefile`, `%run`, `%matplotlib inline`, and others). Use `transform_cell`, `check_complete`, and `mask_lines` from `ipycore.transform` to translate, check, or mask notebook syntax without executing it. Call `ipycore.install()` (or `sh.install()`) when third-party libraries need `IPython.*` compatibility shims.
 
 ## Development
 

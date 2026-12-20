@@ -1,5 +1,48 @@
-# Adapted from IPython/tests/test_oinspect.py (BSD-3-Clause).
+# Adapted from IPython/tests/{test_oinspect,test_page,test_hooks}.py (BSD-3-Clause).
 import pytest
+
+from ipycore import capture_output
+from ipycore.error import TryNext
+from ipycore.page import as_hook, page
+
+
+@pytest.mark.parametrize('source,expected', [
+    ('%pinfo container[0]', 'First entry'),
+    ('container[0]?', 'First entry'),
+    ('container[-1]?', 'Last entry')])
+def test_indexed_help(ip, capsys, source, expected):
+    def first():
+        'First entry'
+    def last():
+        'Last entry'
+    ip.user_ns['container'] = [first, last]
+    ip.run_cell(source).raise_error()
+    assert expected in capsys.readouterr().out
+
+
+def test_pinfo_skips_getattr(ip, capsys):
+    seen = []
+    class ExprLike:
+        def __getattr__(self, name):
+            seen.append(name)
+            return self
+    ip.user_ns['expr'] = ExprLike()
+    ip.run_cell('expr.some_attr?').raise_error()
+    assert not seen and 'not found' in capsys.readouterr().out
+
+
+def test_pager_hook_priority_and_fallback(ip):
+    def summary(data, **kwargs):
+        if not isinstance(data, str): raise TryNext
+        print(data.splitlines()[0])
+
+    ip.set_hook('show_in_pager', as_hook(summary), priority=10)
+    bundle = {'text/plain': 'details', 'text/html': '<b>details</b>'}
+    with ip.builtin_trap(), capture_output() as cap:
+        page('Heading\nBody')
+        page(bundle)
+    assert cap.stdout == 'Heading\n'
+    assert [o.data for o in cap.outputs] == [bundle]
 
 
 def test_pinfo_bool_raise(ip):

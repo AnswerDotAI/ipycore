@@ -1,7 +1,7 @@
 # Adapted from IPython/tests/test_inputtransformer2_line.py (BSD-3-Clause).
 import pytest
 
-from ipycore import inputtransformer2 as ipt2
+from ipycore import transform as ipt2
 
 CELL_MAGIC = (
     """\

@@ -58,26 +58,31 @@ def install():
             return existing
         raise RuntimeError('Real IPython is already imported in this process; start a fresh process to use ipycore.')
 
+    comp_mod = importlib.import_module('ipycore.compat')
     disp_mod = importlib.import_module('ipycore.display')
     err_mod = importlib.import_module('ipycore.error')
     ext_mod = importlib.import_module('ipycore.extensions')
     fmt_mod = importlib.import_module('ipycore.formatters')
-    is_mod = importlib.import_module('ipycore.interactiveshell')
     magic_mod = importlib.import_module('ipycore.magic')
     margs_mod = importlib.import_module('ipycore.magic_arguments')
     page_mod = importlib.import_module('ipycore.page')
+    shell_mod = importlib.import_module('ipycore.shell')
+    trans_mod = importlib.import_module('ipycore.transform')
     ipy_ext_pkg = importlib.import_module('ipycore._ipy_ext')
 
     ip = _pkg('IPython')
     ip.version_info = VERSION_INFO
     ip.__version__ = VERSION
-    ip.get_ipython = is_mod.get_ipython
+    ip.get_ipython = shell_mod.active_shell
     ip.display = disp_mod
 
     core = _pkg('IPython.core')
-    getipython_mod = _mod('IPython.core.getipython', get_ipython=is_mod.get_ipython, __all__=['get_ipython'])
-    core_mods = dict(getipython=getipython_mod, interactiveshell=is_mod, display=disp_mod, error=err_mod,
-        extensions=ext_mod, formatters=fmt_mod, magic=magic_mod, magic_arguments=margs_mod, page=page_mod)
+    getipython_mod = _mod('IPython.core.getipython', get_ipython=shell_mod.active_shell, __all__=['get_ipython'])
+    is_mod = _mod('IPython.core.interactiveshell', InteractiveShell=shell_mod.Shell, ExecutionInfo=comp_mod.ExecutionInfo,
+        ExecutionResult=shell_mod.RunResult, get_ipython=shell_mod.active_shell,
+        __all__=['ExecutionInfo', 'ExecutionResult', 'InteractiveShell', 'get_ipython'])
+    core_mods = dict(getipython=getipython_mod, interactiveshell=is_mod, inputtransformer2=trans_mod, display=disp_mod,
+        error=err_mod, extensions=ext_mod, formatters=fmt_mod, magic=magic_mod, magic_arguments=margs_mod, page=page_mod)
     for k,v in core_mods.items(): setattr(core, k, v)
     ip.core = core
 

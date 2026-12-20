@@ -68,14 +68,34 @@ def test_print_method_weird(ip):
     assert fmt(CallableMagicHat()) is None
 
 
-def test_for_type(ip):
+@pytest.mark.parametrize("by_name", [False, True])
+def test_for_type(ip, by_name):
     class C: pass
     fmt = ip.display_formatter.formatters["text/plain"]
     def printer(obj, pp, cycle): pp.text("foo")
-    assert fmt.for_type(C, printer) is None
-    assert fmt.for_type(C) is printer
-    assert fmt(C()) == "foo"
-    assert fmt([C()]) == "[foo]"
+    if by_name:
+        assert fmt.for_type_by_name(C.__module__, C.__name__, printer) is None
+        assert fmt.for_type_by_name(C.__module__, C.__name__) is printer
+    else:
+        assert fmt.for_type(C, printer) is None
+        assert fmt.for_type(C) is printer
+    assert (fmt(C()), fmt([C()])) == ("foo", "[foo]")
+
+
+def test_registered_printer_error(ip, capsys):
+    def broken(x): raise ValueError("bad printer")
+    fmt = ip.display_formatter
+    fmt.formatters["text/html"].for_type(int, broken)
+    assert fmt.format(5)[0] == {"text/plain": "5"}
+    assert "bad printer" in capsys.readouterr().err
+
+
+def test_bad_repr_traceback(ip, capsys):
+    class BadRepr:
+        def __repr__(self): raise ValueError("bad repr")
+        def _repr_html_(self): return "<strong>ok</strong>"
+    assert ip.display_formatter.format(BadRepr())[0] == {"text/html": "<strong>ok</strong>"}
+    assert "bad repr" in capsys.readouterr().err
 
 
 def test_custom_repr_namedtuple_partialmethod(ip):

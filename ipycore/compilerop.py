@@ -12,9 +12,10 @@ def code_name(code, number=0):
 
 
 class CachingCompiler(codeop.Compile):
-    def __init__(self):
+    def __init__(self, code_name=None):
         super().__init__()
         self.flags |= ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        if code_name is not None: self.get_code_name = code_name
 
     def get_code_name(self, raw_code, transformed_code, number): return code_name(raw_code, number)
 

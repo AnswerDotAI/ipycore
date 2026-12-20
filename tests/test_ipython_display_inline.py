@@ -27,10 +27,11 @@ def test_retina_figure():
 
 def test_inline_format_config(ip):
     def formats(): return {mime for mime,f in ip.display_formatter.formatters.items() if Figure in f}
+    ip.register_formatter('text/html', Figure, lambda fig: '<fig/>')
     ip.run_line_magic("config", "InlineBackend.figure_format = 'svg'")
-    assert not formats()
+    assert formats() == {"text/html"}
     ip.run_line_magic("matplotlib", "inline")
     ip.run_line_magic("matplotlib", "inline")
-    assert formats() == {"image/svg+xml"}
+    assert formats() == {"text/html", "image/svg+xml"}
     ip.run_line_magic("config", "InlineBackend.figure_format = 'png'")
-    assert formats() == {"image/png"}
+    assert formats() == {"text/html", "image/png"}

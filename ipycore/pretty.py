@@ -283,6 +283,14 @@ def _get_mro(obj_class):
     return mro
 
 
+def _type_printer(printers, cls):
+    if cls in printers: return printers[cls]
+    mod = cls.__module__
+    for name in (cls.__qualname__, cls.__name__):
+        if (printer := printers.get((mod, name))) is not None: return printer
+        if (printer := printers.get(f'{mod}.{name}')) is not None: return printer
+
+
 class RepresentationPrinter(PrettyPrinter):
     """
     Special pretty printer that has a `pretty` method that calls the pretty printer for a python object.
@@ -319,9 +327,7 @@ class RepresentationPrinter(PrettyPrinter):
             #   1) a registered printer
             #   2) a _repr_pretty_ method
             for cls in _get_mro(obj_class):
-                if cls in self.type_pprinters:
-                    # printer registered in self.type_pprinters
-                    return self.type_pprinters[cls](obj, self, cycle)
+                if (printer := _type_printer(self.type_pprinters, cls)) is not None: return printer(obj, self, cycle)
                 # Finally look for special method names.
                 # Some objects automatically create any requested
                 # attribute. Try to ignore most of them by checking for

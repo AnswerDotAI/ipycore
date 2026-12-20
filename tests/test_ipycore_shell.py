@@ -5,12 +5,11 @@ import ast, asyncio, contextvars, gc, sys, threading, weakref
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass
 from io import StringIO
 
 import pytest
 
-from ipycore import CaptureSink, CapturedIO, IOSink, InteractiveShell, capture_output, display, get_ipython, use_sink
+from ipycore import CaptureSink, CapturedIO, IOSink, RunResult, Shell, active_shell, capture_output, display, use_sink
 from ipycore.display import HTML, Image, JSON, Markdown, clear_output
 from ipycore.error import StdinNotImplementedError
 from ipycore.io import active_display_sink
@@ -18,9 +17,8 @@ from ipycore.page import as_hook
 
 
 def test_all_mode_semicolons_and_top_level_only():
-    sh = InteractiveShell()
-    sh.ast_node_interactivity = 'all'
-    sh.run_cell('a = 1; b = 2; π = 3').raise_error()
+    sh = Shell(interactivity='all')
+    sh.run('a = 1; b = 2; π = 3').raise_error()
     cases = [
         ('a; b', ['2']),
         ('π; b', ['2']),
@@ -29,36 +27,44 @@ def test_all_mode_semicolons_and_top_level_only():
         ('(\n a +\n b\n);', []),
         ('for i in range(2): i + 10\na', ['1'])]
     for src, expected in cases:
-        with capture_output() as cap: sh.run_cell(src).raise_error()
+        with capture_output() as cap: sh.run(src).raise_error()
         assert [e['data'].get('text/plain') for e in cap.events if e['type'] == 'result'] == expected
 
 
 def test_guard_ast_user_code_cancel_and_system_exit(tmp_path):
     events = []
     uc_depth = 0
-    class GuardedShell(InteractiveShell):
-        @contextmanager
-        def guard_ast(self, code_ast):
-            events.append(('guard_enter', isinstance(code_ast, ast.Module)))
-            if any(isinstance(n, ast.Name) and n.id == 'forbidden' for n in ast.walk(code_ast)): raise PermissionError('blocked')
-            try: yield
-            finally: events.append(('guard_exit',))
+    @contextmanager
+    def _guard_ast(shell, code_ast):
+        events.append(('guard_enter', isinstance(code_ast, ast.Module)))
+        if any(isinstance(n, ast.Name) and n.id == 'forbidden' for n in ast.walk(code_ast)): raise PermissionError('blocked')
+        try: yield
+        finally: events.append(('guard_exit',))
 
-        @contextmanager
-        def user_code(self):
-            nonlocal uc_depth
-            uc_depth += 1
-            events.append(('uc_enter',))
-            try: yield
-            finally:
-                uc_depth -= 1
-                events.append(('uc_exit',))
+    @contextmanager
+    def _user_code():
+        nonlocal uc_depth
+        uc_depth += 1
+        events.append(('uc_enter',))
+        try: yield
+        finally:
+            uc_depth -= 1
+            events.append(('uc_exit',))
 
-    sh = GuardedShell()
-    # Late forbidden node rejected before side effect runs, with exception-only traceback on ExecutionResult.
-    res = sh.run_cell('ran = True\nforbidden')
-    assert isinstance(res.error_before_exec, PermissionError) and 'ran' not in sh.user_ns
+    wrapped_pids = []
+    @contextmanager
+    def _wrap_cmd(proc):
+        wrapped_pids.append(proc.pid)
+        yield
+
+    sh = Shell(guard_ast=_guard_ast, user_code=_user_code, code_name=lambda raw, *_: '<custom-cell>', wrap_command=_wrap_cmd)
+    # Late forbidden node rejected before side effect runs, with exception-only traceback on RunResult.
+    res = sh.run('ran = True\nforbidden')
+    assert isinstance(res, RunResult) and not res.ok and isinstance(res.error_before_exec, PermissionError) and 'ran' not in sh.ns
     assert res.traceback == ['PermissionError: blocked\n']
+    assert sh.run('def _fn(): pass\n_fn.__code__.co_filename').value == '<custom-cell>'
+    asyncio.run(sh.arun('!true')).raise_error()
+    assert len(wrapped_pids) == 1
 
     # Direct run_cell_async fires post events once inside _run_context and user_code(); empty cells skip events.
     ev_log = []
@@ -85,10 +91,20 @@ def test_guard_ast_user_code_cancel_and_system_exit(tmp_path):
         def _repr_html_(self):
             seen_depth['repr'] = uc_depth
             return '<b>x</b>'
+    str_calls = 0
+    class TrackedErr(Exception):
+        def __str__(self):
+            nonlocal str_calls
+            str_calls += 1
+            seen_depth['err_str'] = uc_depth
+            return 'tracked-err'
+    class InterruptStrErr(Exception):
+        def __str__(self): raise KeyboardInterrupt('str-interrupt')
 
     sh.register_magic_function(_sync_mag, 'line', 'smag')
     sh.register_magic_function(_async_mag, 'line', 'amag')
-    sh.user_ns.update(SlowRepr=SlowRepr, asyncio=asyncio, check_depth=lambda k: seen_depth.__setitem__(k, uc_depth))
+    sh.user_ns.update(SlowRepr=SlowRepr, TrackedErr=TrackedErr, InterruptStrErr=InterruptStrErr,
+        asyncio=asyncio, check_depth=lambda k: seen_depth.__setitem__(k, uc_depth))
     script = tmp_path / 'uc_probe.py'
     script.write_text('check_depth("run")\n', encoding='utf-8')
     asyncio.run(sh.run_cell_async(f"""%smag x
@@ -108,8 +124,31 @@ SlowRepr()""")).raise_error()
     sh.register_magic_function(output_can_be_silenced(_async_mag), 'line', 'aqmag')
     assert asyncio.run(sh.run_cell_async('%aqmag hi;')).result is None
     sh.user_expressions({'probe': '(check_depth("uexpr"), SlowRepr())[1]'})
+    r_err_str = sh.run('raise TrackedErr()')
+    assert r_err_str.evalue == 'tracked-err' and seen_depth['err_str'] > 0 and str_calls == 1
+    seen_depth.pop('err_str')
+    uexpr_err = sh.user_expressions({'err': '(_ for _ in ()).throw(TrackedErr())'})
+    assert uexpr_err['err']['evalue'] == 'tracked-err' and seen_depth['err_str'] > 0 and str_calls == 2
+    seen_depth.pop('err_str')
+    fe = sh.format_error(TrackedErr())
+    assert fe['ename'] == 'TrackedErr' and fe['evalue'] == 'tracked-err' and seen_depth['err_str'] > 0 and str_calls == 3
+    with pytest.raises(KeyboardInterrupt, match='str-interrupt') as ki_info: sh.run('raise InterruptStrErr()')
+    assert ki_info.value.__context__ is None and isinstance(sh.last_execution_result.error, KeyboardInterrupt)
     for k in ('sync_mag', 'run', 'time', 'compound_magic', 'compound_await', 'var_expand', 'repr', 'uexpr', 'async_before', 'async_after'):
         assert seen_depth[k] > 0, (k, seen_depth)
+
+    # Cleanup transformer printing / calling get_ipython() is captured by the supplied sink and resolves to sh.
+    seen_tf = []
+    def _tf_probe(lines):
+        print('from-transform')
+        seen_tf.append(active_shell())
+        return lines
+    sh.input_transformers_cleanup.append(_tf_probe)
+    try:
+        tf_sink = CaptureSink()
+        sh.run('1 + 1', sink=tf_sink).raise_error()
+        assert seen_tf == [sh] and [e['text'] for e in tf_sink.events if e['type'] == 'stream'] == ['from-transform\n']
+    finally: sh.input_transformers_cleanup.pop()
 
     # KeyboardInterrupt inside %run or %%capture aborts the outer cell instead of being swallowed.
     ki_script = tmp_path / 'ki.py'
@@ -172,35 +211,33 @@ SlowRepr()""")).raise_error()
         assert not sh.last_execution_succeeded
     finally: sh.events.unregister('post_execute', _post_ki)
 
-    # SystemExit and falsy exceptions are recorded via ExecutionResult.error and the shell keeps working.
+    # SystemExit and falsy exceptions are recorded via RunResult.error and the shell keeps working.
     res = sh.run_cell('raise SystemExit(2)')
     assert isinstance(res.error, SystemExit)
     assert sh.run_cell('1 + 2').result == 3
     r_falsy = sh.run_cell('class _FalsyErr(Exception):\n    def __bool__(self): return False\nraise _FalsyErr("boom")')
     assert r_falsy.error is not None and not r_falsy.success and type(r_falsy.error).__name__ == '_FalsyErr'
 
-    # emit_cell_errors = False suppresses outer cell stderr while keeping result.traceback and nested/explicit output.
+    # emit_errors = False suppresses outer cell stderr while keeping result.traceback and nested/explicit output.
     emitted = []
-    class KernelShell(InteractiveShell):
-        emit_cell_errors = False
+    class KernelShell(Shell):
         def _showtraceback(self, etype, evalue, stb): emitted.append(''.join(stb))
 
-    ksh = KernelShell()
-    r_err = ksh.run_cell('1 / 0')
+    ksh = KernelShell(emit_errors=False)
+    r_err = ksh.run('1 / 0')
     assert isinstance(r_err.error, ZeroDivisionError) and not emitted and any('ZeroDivisionError' in l for l in r_err.traceback)
-    r_ue = ksh.run_cell('%no_such_magic_xyz')
+    r_ue = ksh.run('%no_such_magic_xyz')
     assert r_ue.traceback == ['UsageError: Line magic function `%no_such_magic_xyz` not found.\n']
-    r_cm = ksh.run_cell('x = 1\n%%capture out\ny = 2')
+    r_cm = ksh.run('x = 1\n%%capture out\ny = 2')
     assert 'A cell magic (%%) must start the cell' in r_cm.traceback[0]
-    r_se = ksh.run_cell('1 + )')
-    assert isinstance(r_se.error_before_exec, SyntaxError) and all('interactiveshell.py' not in l for l in r_se.traceback) and not emitted
-    r_nest = ksh.run_cell("get_ipython().run_cell('1/0')\ntry: 1/0\nexcept: get_ipython().showtraceback()\n'ok'")
-    assert r_nest.success and r_nest.result == 'ok' and len(emitted) == 2 and r_nest.traceback is None
+    r_se = ksh.run('1 + )')
+    assert isinstance(r_se.error_before_exec, SyntaxError) and all('shell.py' not in l for l in r_se.traceback) and not emitted
+    r_nest = ksh.run("get_ipython().run('1/0')\ntry: 1/0\nexcept: get_ipython().showtraceback()\n'ok'")
+    assert r_nest.ok and r_nest.value == 'ok' and len(emitted) == 2 and r_nest.traceback is None
 
 
 def test_single_sink_chronological_capture_threads_and_stdin():
-    sh = InteractiveShell()
-    sh.ast_node_interactivity = 'all'
+    sh = Shell(interactivity='all')
     with capture_output() as cap:
         sh.run_cell("import sys\nprint('a', end=''); print('b')\ndisplay({'text/html': '<b>m</b>'}, raw=True)\n42\nprint('err', file=sys.stderr)").raise_error()
     assert [(e['type'], e.get('name'), e.get('text'), e.get('data')) for e in cap.events] == [
@@ -328,6 +365,17 @@ def test_single_sink_chronological_capture_threads_and_stdin():
     for t in (tc1, tc2): t.join()
     assert got_c == {'c1': 'c1\n', 'c2': 'c2-during\nc2-after-c1\n'} and sys.stdout is orig_out
 
+    # Standalone raw display (active_shell() is None) still supports display_id, update validation, and clear=True.
+    assert active_shell() is None
+    with capture_output() as raw_cap:
+        print('before-clear')
+        h = display({'text/plain': 'v1'}, raw=True, display_id=True, clear=True)
+        h.update({'text/plain': 'v2'}, raw=True)
+        with pytest.raises(TypeError, match='display_id'): display({'text/plain': 'bad'}, raw=True, update=True)
+    assert [(e['data'], e['transient'], e['update']) for e in raw_cap.events] == [
+        ({'text/plain': 'v1'}, {'display_id': h.display_id}, False),
+        ({'text/plain': 'v2'}, {'display_id': h.display_id}, True)]
+
     # silent=True suppresses expression results while still letting explicit display() publish to capture_output.
     sh.user_ns['HTML'] = HTML
     with capture_output() as cap_silent: r_silent = asyncio.run(sh.run_cell_async("display(HTML('<b>hi</b>')); 5", silent=True))
@@ -336,28 +384,22 @@ def test_single_sink_chronological_capture_threads_and_stdin():
 
 
 def test_concurrent_subshell_context_isolation_and_native_async_capture():
-    @dataclass
-    class Session:
-        execution_count: int = 1
-        last_execution_result: object = None
-
-    sh = InteractiveShell()
-    s1, s2 = Session(), Session()
-    sh._default_session = s1
+    sh = Shell()
+    s1, s2 = sh.default_session, sh.new_session()
 
     async def scenario():
         gate = asyncio.Event()
-        sh.user_ns['gate'] = gate
-        sh.user_ns['asyncio'] = asyncio
+        sh.ns['gate'] = gate
+        sh.ns['asyncio'] = asyncio
 
         async def run_s1():
-            with sh.execution_context(session=s1, execution_count=1) as ctx:
-                r = await sh.run_cell_async("get_ipython().set_next_input('p1')\nget_ipython().set_next_input('p2')\nawait gate.wait()\n10", store_history=True)
+            with s1.bind(count=1) as ctx:
+                r = await sh.arun("get_ipython().set_next_input('p1')\nget_ipython().set_next_input('p2')\nawait gate.wait()\n10", store_history=True)
                 return r, list(ctx.payloads)
 
         async def run_s2():
-            with sh.execution_context(session=s2, execution_count=1) as ctx:
-                r = await sh.run_cell_async("%%capture cap\nprint('inside')\nawait asyncio.sleep(0.01)\n20", store_history=True)
+            with s2.bind(count=1) as ctx:
+                r = await sh.arun("%%capture cap\nprint('inside')\nawait asyncio.sleep(0.01)\n20", store_history=True)
                 pm = sh.payload_manager
                 pm.write_payload({'source': 'a'}, single=False)
                 pm.write_payload({'source': 'b'}, single=False)
@@ -365,23 +407,24 @@ def test_concurrent_subshell_context_isolation_and_native_async_capture():
                 return r, list(ctx.payloads)
 
         (r1, p1), (r2, p2) = await asyncio.gather(run_s1(), run_s2())
-        assert r1.execution_count == 1 and r2.execution_count == 1
-        assert r1.result == 10 and s1.last_execution_result is r1 and s2.last_execution_result is r2
+        assert r1.count == 1 and r2.count == 1
+        assert r1.value == 10 and s1.last_result is r1 and s2.last_result is r2
         assert [p['text'] for p in p1] == ['p2']
         assert [p['source'] for p in p2] == ['a', 'b']
-        assert sh.user_ns['cap'].stdout == 'inside\n'
-        assert sh.user_ns['cap'].outputs[0].data['text/plain'] == '20'
+        assert sh.ns['cap'].stdout == 'inside\n'
+        assert sh.ns['cap'].outputs[0].data['text/plain'] == '20'
         # Shared append-ordered history got 2 distinct slots despite both sessions using wire count 1.
-        tail = sh.history_manager.get_tail(10, raw=True, include_latest=True)
+        tail = sh.history('tail', n=10, raw=True, include_latest=True)
         assert [slot for _, slot, _ in tail] == [1, 2]
 
-        # Nested store_history=True inside a kernel session must not advance session.execution_count.
-        with sh.execution_context(session=s1, execution_count=5):
-            await sh.run_cell_async("get_ipython().run_cell('nested_v = 1', store_history=True)", store_history=True)
+        # Nested store_history=True inside a kernel session must not advance session.execution_count,
+        # and active-session arun() stays inside s2 rather than jumping to default_session.
+        with s1.bind(count=5): r_s1 = await sh.arun("get_ipython().run('nested_v = 1', store_history=True)", store_history=True)
         assert s1.execution_count == 5
-
-        # Out-of-cell execution_context (no execution_count) reads session state without starting a cell execution.
-        with sh.execution_context(session=s2): assert get_ipython() is sh and sh.execution_count == 1 and sh.last_execution_result is r2
+        with s2.bind():
+            inner = await sh.arun("await get_ipython().arun('99')", store_history=False)
+            assert active_shell() is sh and s2.last_result is inner and s1.last_result is r_s1
+        with s2.bind(): assert active_shell() is sh and sh.execution_count == 1 and sh.last_execution_result is inner
         sh.execution_count = 99
         assert sh.execution_count == 99 and s1.execution_count == 99
 
@@ -389,57 +432,109 @@ def test_concurrent_subshell_context_isolation_and_native_async_capture():
 
 
 def test_history_queries_and_cache_size_zero():
-    sh = InteractiveShell()
-    sh.run_cell('a = 1\na', store_history=True).raise_error()
-    sh.run_cell('b = 2\nb', store_history=True).raise_error()
-    sh.run_cell('a = 1\na', store_history=True).raise_error()
+    sh = Shell()
+    sh.run('a = 1\na', store_history=True).raise_error()
+    sh.run('b = 2\nb', store_history=True).raise_error()
+    sh.run('a = 1\na', store_history=True).raise_error()
     hm = sh.history_manager
-    assert sh.user_ns['In'][1:] == ['a = 1\na', 'b = 2\nb', 'a = 1\na']
-    assert sh.user_ns['Out'] == {1: 1, 2: 2, 3: 1}
+    assert sh.ns['In'][1:] == ['a = 1\na', 'b = 2\nb', 'a = 1\na']
+    assert sh.ns['Out'] == {1: 1, 2: 2, 3: 1}
     assert 'In' in sh.user_ns_hidden and 'Out' in sh.user_ns_hidden
-    assert [s for _, s, _ in hm.get_tail(2, include_latest=False)] == [1, 2]
-    assert [s for _, s, _ in hm.get_range(0, 2, 3)] == [2]
-    assert hm.get_tail(1, raw=True, output=True, include_latest=True) == [(1, 3, ('a = 1\na', '1'))]
-    assert [s for _, s, _ in hm.search('a = *', unique=True)] == [3]
+    assert [s for _, s, _ in sh.history('tail', n=2, include_latest=False)] == [1, 2]
+    assert [s for _, s, _ in sh.history('range', session=0, start=2, stop=3)] == [2]
+    assert sh.history('tail', n=1, raw=True, output=True, include_latest=True) == [(1, 3, ('a = 1\na', '1'))]
+    assert [s for _, s, _ in sh.history('search', pattern='a = *', unique=True)] == [3]
     hm.reset()
-    assert hm.get_tail(10, include_latest=True) == []
+    assert sh.history('tail', n=10, include_latest=True) == []
+
+    # Nested standalone store_history=True cells get distinct monotonic counts and never rewind execution_count.
+    sh_nest = Shell()
+    r_outer = sh_nest.run("r1 = get_ipython().run('10', store_history=True)\nr2 = get_ipython().run('20', store_history=True)\n(get_ipython().execution_count, r1.count, r2.count)", store_history=True)
+    assert r_outer.value == (1, 2, 3) and r_outer.count == 1 and sh_nest.execution_count == 4
 
     # store_history=False must not evict entries from a full output cache.
-    sh5 = InteractiveShell(cache_size=5)
-    for i in range(5): sh5.run_cell(f'{i}', store_history=True).raise_error()
-    assert len(sh5.user_ns['Out']) == 5
-    sh5.run_cell('999', store_history=False).raise_error()
-    assert len(sh5.user_ns['Out']) == 5
+    sh5 = Shell(cache_size=5)
+    for i in range(5): sh5.run(f'{i}', store_history=True).raise_error()
+    assert len(sh5.ns['Out']) == 5
+    sh5.run('999', store_history=False).raise_error()
+    assert len(sh5.ns['Out']) == 5
 
     # cache_size=0 preserves counts and In without retaining large output objects.
-    sh0 = InteractiveShell(cache_size=0)
+    sh0 = Shell(cache_size=0)
     class Box: pass
-    sh0.user_ns['Box'] = Box
-    sh0.run_cell('Box()', store_history=True).raise_error()
-    ref = weakref.ref(sh0.last_execution_result.result)
-    sh0.run_cell('1', store_history=True).raise_error()
+    sh0.ns['Box'] = Box
+    sh0.run('Box()', store_history=True).raise_error()
+    ref = weakref.ref(sh0.last_execution_result.value)
+    sh0.run('1', store_history=True).raise_error()
     gc.collect()
-    assert sh0.execution_count == 3 and len(sh0.user_ns['In']) == 3
-    assert sh0.user_ns['Out'] == {} and sh0.history_manager.output_hist_reprs == {} and ref() is None
+    assert sh0.execution_count == 3 and len(sh0.ns['In']) == 3
+    assert sh0.ns['Out'] == {} and sh0.history_manager.output_hist_reprs == {} and ref() is None
+
+
+def test_user_vars_format_metadata_and_register_magic():
+    sh = Shell(ns={'supplied': 'orig'})
+    assert 'supplied' not in sh.user_vars()
+    sh.run('supplied = "reassigned"; count = 3; _priv = 9').raise_error()
+    assert sh.user_vars() == {'supplied': 'reassigned', 'count': 3}
+    assert sh.user_vars('int') == {'count': 3}
+
+    class Base:
+        full = True
+        def _repr_html_(self): return '<p>base</p>'
+    class Child(Base): pass
+    sh.register_metadata(object, lambda obj, data, meta: {**meta, 'full': True} if getattr(obj, 'full', False) else meta)
+    sh.register_metadata(f'{Child.__module__}.{Child.__qualname__}', {'text/html': {'prose': True}})
+    sh.register_formatter('text/plain', f'{Child.__module__}.{Child.__qualname__}', lambda obj, p, cycle: p.text('<Child>'))
+    data, meta = sh.format(Child())
+    assert data['text/plain'] == '<Child>' and data['text/html'] == '<p>base</p>'
+    assert meta == {'full': True, 'text/html': {'prose': True}}
+    sh.register_formatter('text/plain', f'{Child.__module__}.{Child.__qualname__}', None)
+    assert sh.format(Child())[0]['text/plain'] != '<Child>'
+
+    class _BadFmt:
+        def _repr_html_(self): raise RuntimeError('fmt-boom')
+    seen_tb = []
+    sh.showtraceback = lambda *a, **kw: seen_tb.append(True)
+    with sh.default_session.bind(): sh.format(_BadFmt())
+    assert seen_tb == [True]
+
+    from ipycore.magic import no_var_expand, output_can_be_silenced
+    class _Helper:
+        @no_var_expand
+        @output_can_be_silenced
+        def echo_raw(self, line): return line
+        def echo(self, line): return line
+    helper = _Helper()
+    sh.ns['val'] = 'X'
+    sh.register_magic(helper.echo_raw, 'line')
+    assert sh.run('%echo_raw $val').value == '$val'
+    assert sh.run('%echo_raw $val;').value is None
+    sh.register_magic(helper.echo, 'line', 'echo_raw')
+    assert sh.run('%echo_raw $val;').value == 'X;'
 
 
 def test_user_expressions_and_check_complete():
-    sh = InteractiveShell()
+    sh = Shell()
     sh.ex('x = 41')
-    exprs = sh.user_expressions({'ok': 'x + 1', 'bad': '1 / 0'})
+    exprs = sh.user_expressions(dict(ok='x + 1', bad='1 / 0', ip='get_ipython() is not None'))
     assert exprs['ok']['status'] == 'ok' and exprs['ok']['data']['text/plain'] == '42'
     assert exprs['bad']['status'] == 'error' and exprs['bad']['ename'] == 'ZeroDivisionError'
+    assert exprs['ip']['status'] == 'ok' and exprs['ip']['data']['text/plain'] == 'True'
 
     assert sh.check_complete('1 + 1') == ('complete', None)
-    assert sh.check_complete(r'x = "\d"') == ('complete', None)
+    assert sh.check_complete(r'x = r"\d"') == ('complete', None)
     assert sh.check_complete('await f()') == ('complete', None)
     assert sh.check_complete('for i in range(2):') == ('incomplete', 4)
     assert sh.check_complete('(\n1') == ('incomplete', 0)
     assert sh.check_complete('%%bash\necho hi') == ('incomplete', 0)
     assert sh.check_complete('%%bash\necho hi\n\n') == ('complete', None)
+    assert sh.check_complete('%%bash?') == ('complete', None)
+    assert sh.check_complete('# c\n%%bash?') == ('complete', None)
     assert sh.check_complete('# lead comment\n%%bash\necho hi') == ('incomplete', 0)
     assert sh.check_complete('# lead comment\n%%bash\necho hi\n\n') == ('complete', None)
     assert sh.check_complete('1 + )') == ('invalid', None)
+    assert sh.check_complete('!echo hi') == ('complete', None)
+    assert sh.check_complete('def f():\n    !echo hi\n') == ('invalid', None)
     # check_complete uses a fresh compiler per query (no __future__ flag leakage) and transform_cell preserves leading lines.
     assert sh.check_complete('from __future__ import barry_as_FLUFL\n1 <> 2') == ('complete', None)
     assert sh.check_complete('1 <> 2') == ('invalid', None)
@@ -461,7 +556,7 @@ def test_display_objects_literal_paths_and_reload(tmp_path):
     assert md.data == 'v2'
 
     # display() must not mutate caller transient dict or JSON.metadata in place.
-    sh = InteractiveShell()
+    sh = Shell()
     jobj = JSON({'a': 1}, metadata={'tag': 'orig'})
     tr = {'custom': 1}
     with sh.builtin_trap(): display(jobj, metadata={'application/json': {'extra': 2}}, transient=tr, display_id=True)
@@ -481,7 +576,7 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     (tmp_path / 'subdir').mkdir()
     monkeypatch.chdir(tmp_path)
 
-    sh = InteractiveShell()
+    sh = Shell()
     assert sh._completer is None  # Lazy until first Python completion/inspection.
 
     magics = sh.complete('%ls')
@@ -495,6 +590,10 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     cmagics = sh.complete('%%cap')
     assert [m.text for m in cmagics] == ['%%capture']
     assert [m.text for m in sh.complete('# comment\n%%cap')] == ['%%capture']
+    assert [m.text for m in sh.complete('    %%cap')] == ['%%capture']
+    assert [m.text for m in sh.complete('    # comment\n    %%cap')] == ['%%capture']
+    assert not any(m.type == 'magic' for m in sh.complete('x = 1\n    %%cap'))
+    assert not any(m.type == 'magic' for m in sh.complete('x = %%cap'))
 
     (tmp_path / 'data').mkdir()
     (tmp_path / 'data' / 'dense.csv').write_text('1')

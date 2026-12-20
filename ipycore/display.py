@@ -3,13 +3,12 @@
 import gzip, html as html_mod, json, tokenize, warnings
 from base64 import b64encode
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import PurePath
 from secrets import token_hex
-from struct import unpack_from
 
 from fastcore.meta import delegates
-from fastcore.xtras import detect_mime, truncstr
+from fastcore.xtras import detect_mime, image_size, truncstr
 
 from .io import CapturedIO, RichOutput, active_display_sink, capture_output
 
@@ -136,15 +135,17 @@ class Image(DisplayObject):
             setattr(self, name, value if value is not None else md.get(name) or None)
         super().__init__(data=data, url=url, filename=filename, metadata=metadata)
 
-    def _apply_retina(self):
-        if isinstance(self.data, bytes) and self.data.startswith(b'\x89PNG\r\n\x1a\n'):
-            w,h = unpack_from('>II', self.data, self.data.index(b'IHDR') + 4)
-            self.width,self.height = w // 2, h // 2
-
     def reload(self):
-        if self.embed:
-            super().reload()
-            if self.retina: self._apply_retina()
+        if not self.embed: return
+        if self.format and self.format not in ('png', 'jpeg', 'jpg', 'gif', 'webp'):
+            raise ValueError(f'Cannot embed the {self.format!r} image format')
+        super().reload()
+        if not isinstance(self.data, (bytes, bytearray, memoryview)) or not self.data: raise ValueError('Expected image bytes')
+        mime = detect_mime(self.data)
+        if not mime and self.format: mime = f'image/{"jpeg" if self.format == "jpg" else self.format}'
+        if not mime or not mime.startswith('image/'): raise ValueError('Expected image bytes')
+        self._mime = mime
+        if self.retina and (size := image_size(BytesIO(self.data))): self.width,self.height = (n // 2 for n in size)
 
     def _repr_html_(self):
         if self.embed: return None
@@ -157,9 +158,7 @@ class Image(DisplayObject):
 
     def _repr_mimebundle_(self, include=None, exclude=None):
         if not self.embed: return {'text/html': self._repr_html_()}, {}
-        mime = detect_mime(self.data) if isinstance(self.data, bytes) else None
-        if not mime and self.format: mime = f'image/{"jpeg" if self.format == "jpg" else self.format}'
-        if not mime or not mime.startswith('image/'): raise ValueError("Expected image bytes")
+        mime = self._mime
         md = self.metadata.copy()
         if self.width: md['width'] = self.width
         if self.height: md['height'] = self.height
@@ -176,8 +175,8 @@ def _merge(d1, d2):
 
 
 def _get_shell():
-    from .interactiveshell import get_ipython
-    return get_ipython()
+    from .shell import active_shell
+    return active_shell()
 
 
 class DisplayHandle:
@@ -190,7 +189,7 @@ class DisplayHandle:
 
 def _format_display_obj(shell, obj, *, raw, include, exclude, metadata):
     if raw: return obj, metadata or {}
-    with shell.user_code(): data, md = shell.display_formatter.format(obj, include=include, exclude=exclude)
+    with shell.user_code(): data, md = shell.format(obj, include=include, exclude=exclude)
     if not data: return None, None
     return data, (_merge(deepcopy(md), metadata) if metadata else md)
 
@@ -208,21 +207,19 @@ def display(
 ):
     'Publish objects or raw MIME bundles. Return a handle if a display ID is requested.'
     shell = _get_shell()
-    if shell is None:
-        if not raw: return print(*objs)
-        for obj in objs: active_display_sink().display(obj, metadata or {}, transient, update=update)
-        return
+    if not objs and display_id: objs,raw = [{}],True
+    if shell is None and not raw: return print(*objs)
     transient = {} if transient is None else dict(transient)
     if display_id:
         handle = DisplayHandle(None if display_id is True else display_id)
         transient['display_id'] = handle.display_id
     if update and 'display_id' not in transient: raise TypeError('display_id required for update_display')
-    if not objs and display_id: objs,raw = [{}],True
     if clear: clear_output(wait=True)
 
+    sink = active_display_sink()
     for obj in objs:
         data, md = _format_display_obj(shell, obj, raw=raw, include=include, exclude=exclude, metadata=metadata)
-        if data is not None: shell.display_pub.publish(data, md, transient=transient, update=update)
+        if data is not None: sink.display(data, md, transient, update=update)
     if display_id: return handle
 
 
@@ -263,10 +260,8 @@ def update_display(obj, *, display_id, **kwargs):
 
 
 def clear_output(wait=False):
-    'Clear cell output via the active shell or IOSink.'
-    shell = _get_shell()
-    if shell is not None: shell.display_pub.clear_output(wait)
-    else: active_display_sink().clear(wait)
+    'Clear cell output via the active IOSink.'
+    active_display_sink().clear(wait)
 
 
 def semicolon_at_end_of_expression(expression: str) -> bool:

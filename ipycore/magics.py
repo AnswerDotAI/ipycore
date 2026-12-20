@@ -1,20 +1,23 @@
-'Line and cell magics for in-process notebook execution.'
+'Built-in line and cell magics and foreground shell command execution for ipycore.'
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import argparse, ast, gc, inspect, os, re, shlex, subprocess, sys, time
+import argparse, ast, asyncio, gc, os, re, shlex, signal, sys, time
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from getopt import getopt, GetoptError
 from pathlib import Path
+from subprocess import CalledProcessError, DEVNULL, PIPE, STDOUT
+from fastcore.aio import aproc, aiter_text
 
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
-from .magic import MAGIC_NO_VAR_EXPAND_ATTR, MAGIC_OUTPUT_CAN_BE_SILENCED, MagicsManager, needs_local_scope, no_var_expand
+from .magic import needs_local_scope, no_var_expand
 from .script import arg_split, run_script, script_argv
-from .text import DollarFormatter, SList
+from .text import SList
 from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
 
-__all__ = ['MagicsMixin']
+__all__ = ['BuiltinMagics']
 
 
 _time_args = argparse.ArgumentParser(add_help=False, exit_on_error=False)
@@ -27,18 +30,27 @@ def _opts(args, short='', long=()):
     return dict(options), rest
 
 
+def _timeit_args(line):
+    # getopt stops at the first operand. Take the remaining *source*, preserving Python quotes, comments and whitespace.
+    args = line.split()
+    opts, rest = _opts(args, 'n:r:tcp:qov:')
+    return opts, line.split(None, len(args)-len(rest))[-1] if rest else ''
+
+
 def _foreground(cmd):
     if cmd.rstrip().endswith('&'): raise OSError('Background processes not supported.')
-    shell = os.environ.get('SHELL') if os.name == 'posix' else None
-    return subprocess.run(cmd, shell=True, executable=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, errors='replace')
+    if os.name == 'nt': return os.environ.get('COMSPEC', 'cmd.exe'), '/c', cmd
+    return os.environ.get('SHELL') or '/bin/sh', '-c', cmd
 
 
-def _script(shell, line, cell):
-    cmd = [shell, *shlex.split(line)]
-    p = subprocess.run(cmd, input=cell, capture_output=True, text=True)
-    sys.stdout.write(p.stdout)
-    sys.stderr.write(p.stderr)
-    p.check_returncode()
+def _write_flush(dest, text):
+    if text:
+        dest.write(text)
+        dest.flush()
+
+
+async def _stream_output(stream, dest):
+    async for text in aiter_text(stream): _write_flush(dest, text)
 
 
 def _display_magic(cls, line, cell):
@@ -46,95 +58,72 @@ def _display_magic(cls, line, cell):
     display(cls(cell))
 
 
-def _maybe_silence(fn, src, res):
-    return None if getattr(fn, MAGIC_OUTPUT_CAN_BE_SILENCED, False) and semicolon_at_end_of_expression(src) else res
+async def _wait_group_gone(proc, timeout=0.2):
+    deadline = time.monotonic() + timeout
+    if proc.returncode is None:
+        with suppress(TimeoutError): await asyncio.wait_for(proc.wait(), timeout)
+    while True:
+        try: os.killpg(proc.pid, 0)
+        except ProcessLookupError: return
+        rem = deadline - time.monotonic()
+        if rem <= 0: return
+        await asyncio.sleep(min(0.01, rem))
 
 
-class MagicsMixin:
-    _figure_format = 'retina'
-    _inline_enabled = False
-    _inline_auto = True
+@asynccontextmanager
+async def _command(shell, proc):
+    "Interrupt the command's process group before aproc reaps its direct child."
+    with shell._wrap_command(proc):
+        try: yield
+        except BaseException:
+            if os.name == 'posix':
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGINT)
+                    # A background child or pipeline may outlive its shell and keep pipes open.
+                    try: await _wait_group_gone(proc, 0.2)
+                    finally:
+                        with suppress(ProcessLookupError): os.killpg(proc.pid, signal.SIGKILL)
+            raise
 
-    def init_magics(self):
-        lines = ('pwd', 'cd', 'env', 'set_env', 'matplotlib', 'config', 'pinfo', 'pinfo2',
-            'time', 'timeit', 'who_ls', 'who', 'whos', 'lsmagic', 'load_ext', 'unload_ext', 'reload_ext')
-        self.magics_manager = MagicsManager(self)
-        self.magics = self.magics_manager.magics
-        line, cell = self.magics['line'], self.magics['cell']
-        for name in lines: line[name] = getattr(self, name)
-        self._main_mod_cache = {}
+
+async def _run_command(shell, cmd, cell=None, capture=False):
+    # Let synchronous run() reject suspension before creating a child.
+    await asyncio.sleep(0)
+    stdin, stderr = (DEVNULL, STDOUT) if cell is None else (PIPE, PIPE)
+    group = 0 if os.name == 'posix' else None
+    async with aproc(*cmd, stdin=stdin, stdout=PIPE, stderr=stderr, process_group=group) as proc, _command(shell, proc):
+        if capture:
+            data,_ = await proc.communicate()
+            return SList(data.decode(errors='replace').splitlines())
+        if cell is not None:
+            proc.stdin.write(cell.encode())
+            proc.stdin.close()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(_stream_output(proc.stdout, sys.stdout))
+            if proc.stderr is not None: tasks.create_task(_stream_output(proc.stderr, sys.stderr))
+        return await proc.wait()
+
+
+class BuiltinMagics:
+    'Built-in line and cell magics registered into a Shell magic table.'
+    def __init__(self, shell):
+        self.shell = shell
+        line, cell = shell.magics['line'], shell.magics['cell']
+        for name in ('pwd', 'cd', 'env', 'set_env', 'matplotlib', 'config', 'pinfo', 'pinfo2',
+            'time', 'timeit', 'who_ls', 'who', 'whos', 'lsmagic', 'load_ext', 'unload_ext', 'reload_ext'):
+            line[name] = getattr(self, name)
         line['run'] = self._run_script
         line['reset'] = self._soft_reset
         for name in ('capture', 'html', 'writefile', 'time', 'timeit'): cell[name] = getattr(self, name)
-        for name in ('sh','bash'): cell[name] = partial(_script, name)
+        for name in ('sh', 'bash'): cell[name] = partial(self._script, name)
         for cls in (Javascript, Latex, Markdown, SVG): cell[cls.__name__.lower()] = partial(_display_magic, cls)
         cell['js'] = cell['javascript']
-
-    def register_magics(self, *magic_objects):
-        'Register one or more @magics_class classes or Magics instances.'
-        self.magics_manager.register(*magic_objects)
-
-    def register_magic_function(self, func, magic_kind='line', magic_name=None):
-        'Register f(line), f(line, cell), or f(line, cell=None) as a magic.'
-        self.magics_manager.register_function(func, magic_kind, magic_name)
-
-    def find_line_magic(self, magic_name): return self.magics['line'].get(magic_name)
-    def find_cell_magic(self, magic_name): return self.magics['cell'].get(magic_name)
-
-    def find_magic(self, magic_name, magic_kind='line'):
-        if magic_kind in ('line', 'cell'): return self.magics[magic_kind].get(magic_name)
-        raise ValueError(f'Unknown magic kind: {magic_kind}')
-
-    def var_expand(self, cmd, depth=0, formatter=DollarFormatter()):
-        ns = self.user_ns.copy()
-        try: ns.update(sys._getframe(depth+1).f_locals)
-        except ValueError: pass
-        try: return formatter.vformat(cmd, [], ns)
-        except Exception: return cmd
-
-    def _invoke_magic(self, fn, line, cell, stack_depth):
-        with self.builtin_trap(), self.user_code():
-            if not getattr(fn, MAGIC_NO_VAR_EXPAND_ATTR, False): line = self.var_expand(line, stack_depth)
-            args = (line,) if cell is None else (line, cell)
-            kw = dict(local_ns=sys._getframe(stack_depth).f_locals if cell is None else self.user_ns) if getattr(fn, 'needs_local_scope', False) else {}
-            res = fn(*args, **kw)
-        return res if inspect.isawaitable(res) else _maybe_silence(fn, line if cell is None else cell, res)
-
-    async def _await_magic(self, kind, magic_name, src, res):
-        __tracebackhide__ = True
-        if not inspect.isawaitable(res): return res
-        return _maybe_silence(self.magics[kind].get(magic_name), src, await res)
-
-    def run_line_magic(self, magic_name, line, _stack_depth=1):
-        fn = self.magics['line'].get(magic_name)
-        if fn is None:
-            if magic_name.startswith('%'):
-                raise UsageError(f'Line magic function `%{magic_name}` not found. A cell magic (%%) must start the cell; remove or move the lines above it.')
-            extra = f' (But cell magic `%%{magic_name}` exists, did you mean that instead?)' if self.find_cell_magic(magic_name) else ''
-            raise UsageError(f'Line magic function `%{magic_name}` not found{extra}.')
-        return self._invoke_magic(fn, line, None, _stack_depth + 1)
-
-    async def run_line_magic_async(self, magic_name, line, _stack_depth=1):
-        __tracebackhide__ = True
-        return await self._await_magic('line', magic_name, line, self.run_line_magic(magic_name, line, _stack_depth + 1))
-
-    def run_cell_magic(self, magic_name, line, cell, _stack_depth=1):
-        fn = self.magics['cell'].get(magic_name)
-        if fn is None:
-            extra = f' (But line magic `%{magic_name}` exists, did you mean that instead?)' if self.find_line_magic(magic_name) else ''
-            raise UsageError(f'Cell magic `%%{magic_name}` not found{extra}.')
-        if not cell: raise UsageError(f'%%{magic_name} is a cell magic, but the cell body is empty.')
-        return self._invoke_magic(fn, line, cell, _stack_depth + 1)
-
-    async def run_cell_magic_async(self, magic_name, line, cell, _stack_depth=1):
-        __tracebackhide__ = True
-        return await self._await_magic('cell', magic_name, cell, self.run_cell_magic(magic_name, line, cell, _stack_depth + 1))
 
     def load_ext(self, module_str):
         'Load an extension by module name.'
         module_str = module_str.strip()
         if not module_str: raise UsageError('Missing module name.')
-        res = self.extension_manager.load_extension(module_str)
+        res = self.shell.extension_manager.load_extension(module_str)
         if res == 'already loaded':
             print(f'The {module_str} extension is already loaded. To reload it, use:')
             print(f'  %reload_ext {module_str}')
@@ -144,7 +133,7 @@ class MagicsMixin:
         'Unload an extension by module name.'
         module_str = module_str.strip()
         if not module_str: raise UsageError('Missing module name.')
-        res = self.extension_manager.unload_extension(module_str)
+        res = self.shell.extension_manager.unload_extension(module_str)
         if res == 'no unload function': print(f"The {module_str} extension doesn't define how to unload it.")
         elif res == 'not loaded': print(f'The {module_str} extension is not loaded.')
 
@@ -152,21 +141,20 @@ class MagicsMixin:
         'Reload an extension by module name.'
         module_str = module_str.strip()
         if not module_str: raise UsageError('Missing module name.')
-        self.extension_manager.reload_extension(module_str)
+        self.shell.extension_manager.reload_extension(module_str)
 
     def lsmagic(self, line=''):
         'List registered line and cell magics. Use -j or --json to return a dictionary.'
         opts, rest = _opts(shlex.split(line), 'j', ['json'])
         if rest: raise UsageError(f'Unrecognized arguments: {" ".join(rest)}')
+        magics = self.shell.magics
         if opts:
             return {kind:{name:type(fn.__self__).__name__ if hasattr(fn, '__self__') else 'Other' for name,fn in funcs.items()}
-                for kind,funcs in self.magics.items()}
+                for kind,funcs in magics.items()}
         out = []
         for kind, prefix in (('line','%'), ('cell','%%')):
-            out += [f'Available {kind} magics:', '  '.join(prefix+k for k in sorted(self.magics[kind])), '']
+            out += [f'Available {kind} magics:', '  '.join(prefix+k for k in sorted(magics[kind])), '']
         return '\n'.join(out + ['Automagic is OFF, % prefix IS needed for line magics.'])
-
-    def show_usage(self): print(self.lsmagic())
 
     def _run_script(self, line):
         'Run a Python script as __main__ and copy its variables to the shell; -i uses the live namespace.'
@@ -174,19 +162,17 @@ class MagicsMixin:
         opts, files = _opts([arg for arg,_ in tokens], 'i')
         if not files: raise UsageError('%run requires a Python script filename.')
         if files[0].lower().endswith(('.ipy', '.ipynb')): raise UsageError('Running IPython scripts or notebooks requires full IPython.')
-        run_script(self, tokens[-len(files):], '-i' in opts)
+        run_script(self.shell, tokens[-len(files):], '-i' in opts)
 
     def who_ls(self, line=''):
         'Return sorted user variables, optionally restricted to the given type names.'
-        missing, types = object(), line.split()
-        return sorted(name for name, val in self.user_ns.items() if not name.startswith('_')
-            and self.user_ns_hidden.get(name, missing) is not val and (not types or type(val).__name__ in types))
+        return sorted(self.shell.user_vars(line))
 
     def _soft_reset(self, line):
         'Remove names listed by %who_ls. Only the forced soft form, %reset -sf, is supported.'
         opts, args = _opts(shlex.split(line), 'sf')
         if args or set(opts) != {'-s', '-f'}: raise UsageError('ipycore supports only a forced soft reset: %reset -sf.')
-        for name in self.who_ls(): del self.user_ns[name]
+        for name in self.who_ls(): del self.shell.ns[name]
         gc.collect()
 
     def _who_names(self, line):
@@ -205,7 +191,7 @@ class MagicsMixin:
     def whos(self, line=''):
         'Show the types and values of user variables, summarizing arrays and long values.'
         if not (names := self._who_names(line)): return
-        values = [self.user_ns[n] for n in names]
+        values = [self.shell.ns[n] for n in names]
         types = [type(v).__name__ for v in values]
         nw = max(len('Variable'), *map(len, names)) + 3
         tw = max(len('Type'), *map(len, types)) + 3
@@ -229,12 +215,9 @@ class MagicsMixin:
                 if len(info) >= 50: info = info[:25] + '<...>' + info[-25:]
             print(f'{name:<{nw}}{typ:<{tw}} {info}')
 
-    def system(self, cmd):
-        p = _foreground(self.var_expand(cmd, 1))
-        sys.stdout.write(p.stdout)
-        self.user_ns['_exit_code'] = p.returncode
-
-    def getoutput(self, cmd): return SList(_foreground(self.var_expand(cmd, 1)).stdout.splitlines())
+    async def _script(self, shell_bin, line, cell):
+        cmd = [shell_bin, *shlex.split(line)]
+        if code := await _run_command(self.shell, cmd, cell): raise CalledProcessError(code, cmd)
 
     def pwd(self, line): return os.getcwd()
 
@@ -245,7 +228,7 @@ class MagicsMixin:
             print(e)
             return
         cwd = Path.cwd()
-        self.history_manager.dir_hist.append(cwd)
+        self.shell.history_manager.dir_hist.append(cwd)
         if '-q' not in opts: print(cwd)
 
     def env(self, line):
@@ -279,40 +262,30 @@ class MagicsMixin:
         if args: raise UsageError('%%html [--isolated]')
         display(HTML(cell), metadata={'text/html':{'isolated':True}} if '--isolated' in opts else None)
 
-
     async def capture(self, line, cell):
         opts,args = _opts(shlex.split(line), long=['no-stdout','no-stderr','no-display'])
         if len(args) > 1: raise UsageError('%%capture [name]')
         cap_args = ('--no-stdout' not in opts, '--no-stderr' not in opts, '--no-display' not in opts)
-        with capture_output(*cap_args) as io: res = await self.run_cell_async(cell)
-        err = res.error_in_exec or res.error_before_exec
-        if isinstance(err, KeyboardInterrupt): raise err
+        with capture_output(*cap_args) as io: res = await self.shell.arun(cell)
+        if isinstance(res.error, KeyboardInterrupt): raise res.error
         if args:
-            if semicolon_at_end_of_expression(cell): self.user_ns.pop(args[0], None)
-            else: self.user_ns[args[0]] = io
-
-    def _set_figure_format(self, fmt):
-        if fmt not in ('png', 'svg', 'retina'): raise ValueError(f"Expected png, svg, or retina; got {fmt!r}")
-        self._figure_format = fmt
-        if self._inline_enabled:
-            from .inline import select_figure_format
-            select_figure_format(self, fmt)
+            if semicolon_at_end_of_expression(cell): self.shell.ns.pop(args[0], None)
+            else: self.shell.ns[args[0]] = io
 
     def config(self, line):
         'Set InlineBackend.figure_format for inline Matplotlib plots.'
         name,eq,value = line.partition('=')
         if not eq or name.strip() != 'InlineBackend.figure_format':
             raise UsageError('ipycore only supports %config InlineBackend.figure_format = value. Other settings require full IPython.')
-        self._set_figure_format(eval(value.strip(), self.user_ns))
+        self.shell._set_figure_format(eval(value.strip(), self.shell.ns))
 
     def matplotlib(self, line):
         'Enable inline figure display.'
         if line.strip() not in ('','inline'): raise UsageError('ipycore supports %matplotlib inline. Other backends require full IPython.')
-        from .inline import configure_inline_support
-        configure_inline_support(self)
+        self.shell.enable_inline()
 
-    def pinfo(self, line): self._pinfo(line, detail_level=0)
-    def pinfo2(self, line): self._pinfo(line, detail_level=1)
+    def pinfo(self, line): self.shell._pinfo(line, detail_level=0)
+    def pinfo2(self, line): self.shell._pinfo(line, detail_level=1)
 
     @no_var_expand
     @needs_local_scope
@@ -321,22 +294,20 @@ class MagicsMixin:
 
         -n loops, -r repeats, -t wall time, -c process CPU time, -p significant digits, -q quiet, -o return the result, -v NAME save it.
         """
-        # getopt stops at the first operand. Take the remaining *source*, preserving Python quotes, comments and whitespace.
-        args = line.split()
-        opts, rest = _opts(args, 'n:r:tcp:qov:')
-        stmt = line.split(None, len(args)-len(rest))[-1] if rest else ''
+        opts, stmt = _timeit_args(line)
         if not stmt and cell is None: return
         number, repeat, precision = int(opts.get('-n', 0)), int(opts.get('-r', _DEFAULT_REPEAT)), int(opts.get('-p', 3))
-        setup_src = 'pass' if cell is None else self.transform_cell(stmt)
-        stmt_src = self.transform_cell(stmt if cell is None else cell)
+        setup_src = 'pass' if cell is None else self.shell.transform_cell(stmt)
+        stmt_src = self.shell.transform_cell(stmt if cell is None else cell)
         timefunc = None
         if '-t' in opts: timefunc = time.time
         if '-c' in opts: timefunc = clock
-        glob = self.user_ns if local_ns is None or local_ns is self.user_ns else {**self.user_ns, **local_ns}
-        timer, tc = _compile_timer(self.compile, setup_src, stmt_src, glob, timefunc)
+        ns = self.shell.ns
+        glob = ns if local_ns is None or local_ns is ns else {**ns, **local_ns}
+        timer, tc = _compile_timer(self.shell.compile, setup_src, stmt_src, glob, timefunc)
         result = _run_timer(timer, number, repeat, tc, precision)
         if '-q' not in opts: _print_timeit(result)
-        if '-v' in opts: self.user_ns[opts['-v']] = result
+        if '-v' in opts: ns[opts['-v']] = result
         if '-o' in opts: return result
 
     @no_var_expand
@@ -348,15 +319,16 @@ class MagicsMixin:
         if opts.no_raise_error: line = ' '.join(extra)
         if cell is not None and line: raise UsageError("Can't use statement directly after '%%time'!")
         src = line if cell is None else cell
-        tree = self.compile.ast_parse(self.transform_cell(src))
+        comp = self.shell.compile
+        tree = comp.ast_parse(self.shell.transform_cell(src))
         expr = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-        code = self.compile(tree, '<timed exec>', 'exec') if tree.body else None
-        value = self.compile(expr, '<timed eval>', 'eval') if expr else None
+        code = comp(tree, '<timed exec>', 'exec') if tree.body else None
+        value = comp(expr, '<timed eval>', 'eval') if expr else None
         wall, (user, system) = time.perf_counter(), clock2()
         error = out = None
         try:
-            if code: exec(code, self.user_ns, local_ns)
-            out = eval(value, self.user_ns, local_ns) if value else None
+            if code: exec(code, self.shell.ns, local_ns)
+            out = eval(value, self.shell.ns, local_ns) if value else None
         except (Exception, KeyboardInterrupt) as e:
             if isinstance(e, KeyboardInterrupt) or not opts.no_raise_error: error = e
         end_user,end_sys = clock2()

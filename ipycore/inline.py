@@ -2,7 +2,6 @@
 # Copyright (c) IPython Development Team. BSD-3-Clause.
 from functools import partial
 from io import BytesIO
-from struct import unpack_from
 import threading, weakref
 
 import matplotlib
@@ -12,16 +11,18 @@ from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends import backend_agg
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
+from fastcore.xtras import png_size
 
 from .display import display
 from .install import inline_backend_url
-from .interactiveshell import _exec_ctx, get_ipython
+from .shell import _exec_ctx, active_shell
 
 __all__ = ['FigureCanvas', 'new_figure_manager', 'new_figure_manager_given_figure', 'show', 'flush_figures',
     'print_figure', 'retina_figure', 'select_figure_format', 'configure_inline_support',
     'set_matplotlib_formats', 'set_matplotlib_close']
 
 _INLINE_BACKENDS = ('inline', 'module://matplotlib_inline.backend_inline', 'module://ipycore.inline')
+_INLINE_MIMES = ('image/png', 'image/svg+xml')
 _close_figures = True
 _inline_lock = threading.Lock()
 
@@ -41,27 +42,38 @@ def _ensure_inline(shell):
         if not matplotlib.is_interactive(): matplotlib.interactive(True)
 
 
-def _ctx_of(manager):
-    ref = getattr(manager, '_ipycore_ctx', None)
+def _ref(manager, attr):
+    ref = getattr(manager, attr, None)
     return ref() if ref is not None else None
 
 
 def _owner_matches(manager, shell, ctx):
-    sref = getattr(manager, '_ipycore_shell', None)
-    if sref is None: return True
-    if sref() is not shell: return False
-    if ctx is None: return True
-    sess_ref = getattr(manager, '_ipycore_session', None)
-    return (ctx.session is None) if sess_ref is None else (sess_ref() is ctx.session)
+    ref = getattr(manager, '_ipycore_session', None)
+    if ref is None: return True
+    sess = ref()
+    if sess is None or sess.shell is not shell: return False
+    return ctx is None or sess is ctx.session
 
 
 def _managers_for(shell, ctx):
     out = []
     for m in Gcf.get_all_fig_managers():
-        mc = _ctx_of(m)
+        mc = _ref(m, '_ipycore_ctx')
         if ctx is not None and mc is ctx: out.append(m)
         elif (mc is None or not mc._active) and _owner_matches(m, shell, ctx): out.append(m)
     return out
+
+
+def close_shell_figures(shell):
+    'Close open pyplot figure managers owned by `shell`.'
+    for m in list(Gcf.get_all_fig_managers()):
+        if (sess := _ref(m, '_ipycore_session')) is not None and sess.shell is shell: Gcf.destroy(m)
+
+
+def close_session_figures(session):
+    'Close open pyplot figure managers owned by `session`.'
+    for m in list(Gcf.get_all_fig_managers()):
+        if _ref(m, '_ipycore_session') is session: Gcf.destroy(m)
 
 
 def new_figure_manager(num, *args, FigureClass=Figure, **kwargs): return new_figure_manager_given_figure(num, FigureClass(*args, **kwargs))
@@ -71,10 +83,10 @@ def new_figure_manager_given_figure(num, figure):
     manager = backend_agg.new_figure_manager_given_figure(num, figure)
     if not hasattr(figure, 'show'): figure.show = lambda *a: display(figure, metadata=_fetch_figure_metadata(figure))
     ctx = _exec_ctx.get()
-    shell = ctx.shell if ctx is not None else get_ipython()
-    manager._ipycore_shell = weakref.ref(shell) if shell is not None else None
+    shell = ctx.shell if ctx is not None else active_shell()
+    sess = ctx.session if ctx is not None else (shell.default_session if shell is not None else None)
     manager._ipycore_ctx = weakref.ref(ctx) if ctx is not None else None
-    manager._ipycore_session = weakref.ref(ctx.session) if ctx is not None and ctx.session is not None else None
+    manager._ipycore_session = weakref.ref(sess) if sess is not None else None
     if shell is not None and _current_backend() in _INLINE_BACKENDS: _ensure_inline(shell)
     if matplotlib.is_interactive():
         if ctx is not None: ctx.inline_draw_called = True
@@ -93,7 +105,7 @@ def show(close=None, block=None):
     'Publish and optionally close open pyplot figures belonging to the active session (excluding other active executions).'
     if close is None: close = _close_figures
     ctx = _exec_ctx.get()
-    shell = ctx.shell if ctx is not None else get_ipython()
+    shell = ctx.shell if ctx is not None else active_shell()
     _ensure_inline(shell)
     managers = _managers_for(shell, ctx)
     try:
@@ -117,7 +129,7 @@ def flush_figures():
         finally: ctx.inline_draw_called = False
         return
     if not show._draw_called: return
-    ip = get_ipython()
+    ip = active_shell()
     try: show()
     except Exception:
         if ip is None: raise
@@ -139,19 +151,18 @@ def print_figure(fig, fmt="png"):
 def retina_figure(fig):
     data = print_figure(fig, "retina")
     if data is None: return
-    width,height = unpack_from(">II", data, data.index(b"IHDR")+4)
+    width,height = png_size(BytesIO(data))
     return data, {"width": width//2, "height": height//2}
 
 
 def select_figure_format(shell, fmt):
-    fmts = shell.display_formatter.formatters
-    for f in fmts.values(): f.pop(Figure, None)
-    if fmt == "svg": fmts["image/svg+xml"].for_type(Figure, partial(print_figure, fmt="svg"))
-    else: fmts["image/png"].for_type(Figure, retina_figure if fmt == "retina" else print_figure)
+    for mime in _INLINE_MIMES: shell.register_formatter(mime, Figure, None)
+    if fmt == "svg": shell.register_formatter("image/svg+xml", Figure, partial(print_figure, fmt="svg"))
+    else: shell.register_formatter("image/png", Figure, retina_figure if fmt == "retina" else print_figure)
 
 
 def set_matplotlib_formats(*formats, **kwargs):
-    shell = get_ipython()
+    shell = active_shell()
     if shell is not None and formats: shell._set_figure_format(formats[0])
 
 
@@ -170,7 +181,7 @@ def configure_inline_support(shell, fmt=None):
 
 
 def _enable_matplotlib_integration():
-    ip = get_ipython()
+    ip = active_shell()
     if ip is not None and _current_backend() in _INLINE_BACKENDS:
         matplotlib.interactive(True)
         _ensure_inline(ip)

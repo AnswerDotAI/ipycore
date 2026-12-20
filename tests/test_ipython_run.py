@@ -1,7 +1,8 @@
-'Selected plain-script cases from IPython/tests/test_run.py.'
+'Selected plain-script cases from IPython/tests/test_run.py and test_process.py.'
 # Copyright (c) IPython Development Team. BSD-3-Clause.
 import builtins, sys
 import pytest
+from ipycore import Shell
 from ipycore.magics import UsageError
 
 
@@ -47,20 +48,35 @@ def test_run_i_and_quoted_glob(ip, tmp_path, monkeypatch):
     assert ip.user_ns['file_seen'] == ip.user_ns['__file__'] == 'show argv.py'
 
 
+@pytest.mark.parametrize('external_ns', [False, True])
+def test_run_i_after_reset(tmp_path, external_ns):
+    script = tmp_path/'derive.py'
+    script.write_text('derived = base * 2')
+    with Shell(ns={} if external_ns else None) as sh:
+        for setup in ('base = 23', '%reset -sf\nbase = 42'):
+            sh.run_cell(f'{setup}\n%run -i "{script}"').raise_error()
+            assert sh.user_ns['derived'] == sh.user_ns['base'] * 2
+
+
 def test_run_repeated_glob(ip, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path/'args.py').write_text('import sys\nargs = sys.argv[1:]')
-    ip.run_line_magic('run', 'args.py *.py "*.py"')
-    assert ip.user_ns['args'] == ['args.py', '*.py']
+    ip.run_line_magic('run', r'args.py *.py "*.py" a\\*.py')
+    escaped = r'a\\*.py' if sys.platform == 'win32' else 'a*.py'
+    assert ip.user_ns['args'] == ['args.py', '*.py', escaped]
 
 
 def test_run_script_error(ip, tmp_path, capsys):
     script = tmp_path/'oops.py'
-    script.write_text("before = 4\nraise ValueError('from script')")
+    script.write_text(r"""before = 4
+def outer(): return inner()
+def inner(): raise ValueError('from script')
+outer()""")
     argv, main, path = sys.argv, sys.modules['__main__'], sys.path.copy()
     res = ip.run_cell(f'%run "{script}"\nbefore + 1')
     err = capsys.readouterr().err
     assert res.error_in_exec is None and res.result == 5 and 'ValueError: from script' in err and script.name in err
+    assert 'in outer' in err and 'in inner' in err and '_safe_execfile' not in err
     assert sys.argv is argv and sys.modules['__main__'] is main and sys.path == path
     script.write_text('if :')
     res = ip.run_cell(f'%run "{script}"\n42')

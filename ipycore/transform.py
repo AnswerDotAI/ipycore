@@ -1,6 +1,5 @@
-'Notebook syntax from IPython/core/inputtransformer2.py and IPython/utils/tokenutil.py.'
-# Copyright (c) IPython Development Team.
-# Distributed under the terms of the Modified BSD License.
+'Notebook syntax transforms (`%`, `%%`, `!`, `?`), completeness checks, and source masking.'
+# Adapted from IPython/core/inputtransformer2.py and IPython/utils/tokenutil.py (BSD-3-Clause).
 
 import ast, codeop, re, sys, tokenize, warnings
 from textwrap import dedent
@@ -8,9 +7,12 @@ from tokenize import TokenInfo
 
 __all__ = ['TransformerManager', 'TokenTransformBase', 'MagicAssign', 'SystemAssign', 'EscapedCommand', 'HelpEnd',
            'leading_indent', 'cell_magic', 'make_tokens_by_line',
-           'generate_tokens_catch_errors', 'has_sunken_brackets', 'find_last_indent', 'compile_command']
+           'generate_tokens_catch_errors', 'has_sunken_brackets', 'find_last_indent', 'compile_command',
+           'transform_cell', 'check_complete', 'mask_lines']
 
 _indent_re = re.compile(r'^[ \t]+')
+_default_manager = None
+
 
 def generate_tokens_catch_errors(readline, extra_errors_to_catch: list[str] | None = None):
     default_errors_to_catch = ["unterminated string literal", "invalid non-printable character", "after line continuation character"]
@@ -36,6 +38,7 @@ def generate_tokens_catch_errors(readline, extra_errors_to_catch: list[str] | No
             # Catch EOF
             raise
 
+
 def leading_indent(lines):
     """Remove leading indentation.
 
@@ -47,14 +50,11 @@ def leading_indent(lines):
 
 def _cell_magic_idx(lines):
     i = next((i for i, l in enumerate(lines) if l.strip() and not l.lstrip().startswith('#')), None)
-    return i if i is not None and lines[i].startswith('%%') else None
+    return i if i is not None and lines[i].startswith('%%') and not re.match(r'%%\w+\?', lines[i]) else None
 
 
 def cell_magic(lines):
     if (i := _cell_magic_idx(lines)) is None: return lines
-    if re.match(r"%%\w+\?", lines[i]):
-        # This case will be handled by help_end
-        return lines
     magic_name, _, first_line = lines[i][2:].rstrip().partition(" ")
     body = "".join(lines[i + 1:])
     return lines[:i] + ["get_ipython().run_cell_magic(%r, %r, %r)\n" % (magic_name, first_line, body)]
@@ -92,17 +92,6 @@ def assemble_continued_line(lines, start: tuple[int, int], end_line: int):
 
     Continued lines are lines ending in ``\``, and the line following the last ``\`` in the block.
 
-    For example, this code continues over multiple lines::
-
-        if (assign_ix is not None) \
-             and (len(line) > assign_ix + 2) \
-             and (line[assign_ix+1].string == '%') \
-             and (line[assign_ix+2].type == tokenize.NAME):
-
-    This statement contains four continued line pieces. Assembling these pieces into a single line would give::
-
-        if (assign_ix is not None) and (len(line) > assign_ix + 2) and (line[...
-
     This uses 0-indexed line numbers. *start* is (lineno, colno).
 
     Used to allow ``%magic`` and ``!system`` commands to be continued over multiple lines.
@@ -117,13 +106,7 @@ def assemble_continued_line(lines, start: tuple[int, int], end_line: int):
 class TokenTransformBase:
     """Base class for transformations which examine tokens.
 
-    Special syntax should not be transformed when it occurs inside strings or comments. This is hard to reliably avoid with regexes. The solution is to tokenise the code as Python, and recognise the special syntax in the tokens.
-
-    IPython's special syntax is not valid Python syntax, so tokenising may go wrong after the special syntax starts. These classes therefore find and transform *one* instance of special syntax at a time into regular Python syntax. After each transformation, tokens are regenerated to find the next piece of special syntax.
-
-    Subclasses need to implement one class method (find) and one regular method (transform).
-
-    The priority attribute can select which transformation to apply if multiple transformers match in the same place. Lower numbers have higher priority. This allows "%magic?" to be turned into a help call rather than a magic call.
+    The priority attribute selects which transformation to apply if multiple transformers match in the same place. Lower numbers have higher priority.
     """
 
     # Lower numbers -> higher priority (for matches in the same location)
@@ -137,19 +120,11 @@ class TokenTransformBase:
 
     @classmethod
     def find(cls, tokens_by_line):
-        """Find one instance of special syntax in the provided tokens.
-
-        Tokens are grouped into logical lines for convenience, so it is easy to e.g. look at the first token of each line. *tokens_by_line* is a list of lists of tokenize.TokenInfo objects.
-
-        This should return an instance of its class, pointing to the start position it has found, or None if it found no match.
-        """
+        'Find one instance of special syntax in `tokens_by_line`, or return None.'
         raise NotImplementedError
 
     def transform(self, lines: list[str]):
-        """Transform one instance of special syntax found by ``find()``
-
-        Takes a list of strings representing physical lines, returns a similar list of transformed lines.
-        """
+        'Transform one instance of special syntax found by `find()`.'
         raise NotImplementedError
 
     def _rewrite_line(self, lines, translate):
@@ -193,7 +168,6 @@ class SystemAssign(TokenTransformBase):
                 and (line[assign_ix + 1].type == tokenize.ERRORTOKEN)
             ):
                 ix = assign_ix + 1
-
                 while ix < len(line) and line[ix].type == tokenize.ERRORTOKEN:
                     if line[ix].string == "!": return cls(line[ix].start)
                     elif not line[ix].string.isspace(): break
@@ -221,12 +195,6 @@ class SystemAssign(TokenTransformBase):
     def transform(self, lines): return self._rewrite_line(lines, lambda rhs: tr[ESC_SH_CAP](rhs[1:]))
 
 
-# The escape sequences that define the syntax transformations IPython will
-# apply to user input.  These can NOT be just changed here: many regular
-# expressions and other parts of the code may use their hardcoded values, and
-# for all intents and purposes they constitute the 'IPython syntax', so they
-# should be considered fixed.
-
 ESC_SHELL = "!"  # Send line to underlying system shell
 ESC_SH_CAP = "!!"  # Send line to system shell and capture output
 ESC_HELP = "?"  # Find information about object
@@ -248,7 +216,7 @@ def _tr_magic(content):
     return "get_ipython().run_line_magic({!r}, {!r})".format(name, args)
 
 
-tr = {ESC_SHELL: "get_ipython().system({!r})".format, ESC_SH_CAP: "get_ipython().getoutput({!r})".format,
+tr = {ESC_SHELL: "await get_ipython().system({!r})".format, ESC_SH_CAP: "await get_ipython().getoutput({!r})".format,
     ESC_HELP: lambda content: _make_help_call(content, "?"), ESC_HELP2: lambda content: _make_help_call(content, "??"), ESC_MAGIC: _tr_magic}
 
 
@@ -273,14 +241,13 @@ class EscapedCommand(TokenTransformBase):
         return self._rewrite_line(lines, translate)
 
 
-_help_end_re = re.compile(r"(?<![\w.*])(%{0,2}[^\W\d]\w*(?:\.[^\W\d]\w*)*)(\?\??)$")
+_help_end_re = re.compile(r"(?<![\w.*])(%{0,2}[^\W\d]\w*(?:\.[^\W\d]\w*|\[[+-]?\d+\])*)(\?\??)$")
 
 
 class HelpEnd(TokenTransformBase):
     'Transformer for help syntax: obj? and obj??'
 
-    # This needs to be higher priority (lower number) than EscapedCommand so
-    # that inspecting magics (%foo?) works.
+    # Higher priority (lower number) than EscapedCommand so inspecting magics (%foo?) works.
     priority = 5
 
     def __init__(self, start, q_locn):
@@ -294,14 +261,12 @@ class HelpEnd(TokenTransformBase):
         for line in tokens_by_line:
             # Last token is NEWLINE; look at last but one
             if len(line) > 2 and line[-2].string == "?":
-                # Find the first token that's not INDENT/DEDENT
                 ix = 0
                 while line[ix].type in {tokenize.INDENT, tokenize.DEDENT}: ix += 1
                 return cls(line[ix].start, line[-2].start)
 
     def transform(self, lines):
         'Transform a help command found by the ``find()`` classmethod.'
-
         piece = "".join(lines[self.start_line : self.q_line + 1])
         indent, content = piece[: self.start_col], piece[self.start_col :]
         lines_before = lines[: self.start_line]
@@ -311,19 +276,12 @@ class HelpEnd(TokenTransformBase):
         if not m: raise SyntaxError(content)
         call = _make_help_call(*m.groups())
         new_line = indent + call + "\n"
-
         return lines_before + [new_line] + lines_after
 
 
 def make_tokens_by_line(lines: list[str]):
     "Group tokens by logical line, keeping multiline expressions and strings together. Pass `source.splitlines(keepends=True)`."
-    # NL tokens are used inside multiline expressions, but also after blank
-    # lines or comments. This is intentional - see https://bugs.python.org/issue17061
-    # We want to group the former case together but split the latter, so we
-    # track parentheses level, similar to the internals of tokenize.
-
-    #   reexported from token on 3.7+
-    NEWLINE, NL = tokenize.NEWLINE, tokenize.NL  # type: ignore
+    NEWLINE, NL = tokenize.NEWLINE, tokenize.NL
     tokens_by_line = [[]]
     if len(lines) > 1 and not lines[0].endswith(("\n", "\r", "\r\n", "\x0b", "\x0c")):
         warnings.warn("`make_tokens_by_line` received a list of lines which do not have lineending markers ('\\n', '\\r', '\\r\\n', '\\x0b', '\\x0c'), behavior will be unspecified", stacklevel=2)
@@ -337,12 +295,9 @@ def make_tokens_by_line(lines: list[str]):
             elif token.string in {"(", "[", "{"}: parenlev += 1
             elif token.string in {")", "]", "}"}:
                 if parenlev > 0: parenlev -= 1
-    except tokenize.TokenError:
-        # Input ended in a multiline string or expression. That's OK for us.
-        pass
+    except tokenize.TokenError: pass
 
     if not tokens_by_line[-1]: tokens_by_line.pop()
-
     return tokens_by_line
 
 
@@ -381,44 +336,25 @@ class TransformerManager:
         self.line_transforms = [cell_magic]
         self.token_transformers = [MagicAssign, SystemAssign, EscapedCommand, HelpEnd]
 
-    def do_one_token_transform(self, lines):
-        """Find and run the transform earliest in the code.
-
-        Returns (changed, lines).
-
-        This method is called repeatedly until changed is False, indicating that all available transformations are complete.
-
-        The tokens following IPython special syntax might not be valid, so the transformed code is retokenised every time to identify the next piece of special syntax. Hopefully long code cells are mostly valid Python, not using lots of IPython special syntax, so this shouldn't be a performance issue.
-        """
-        tokens_by_line = make_tokens_by_line(lines)
-        candidates = []
-        for transformer_cls in self.token_transformers:
-            transformer = transformer_cls.find(tokens_by_line)
-            if transformer: candidates.append(transformer)
-
-        if not candidates:
-            # Nothing to transform
-            return False, lines
-        ordered_transformers = sorted(candidates, key=TokenTransformBase.sortby)
-        for transformer in ordered_transformers:
-            try: return True, transformer.transform(lines)
-            except SyntaxError: pass
-        return False, lines
-
-    def do_token_transforms(self, lines):
+    def _walk_token_transforms(self, lines, apply=None):
         for _ in range(TRANSFORM_LOOP_LIMIT):
-            changed, lines = self.do_one_token_transform(lines)
-            if not changed: return lines
+            tokens = make_tokens_by_line(lines)
+            candidates = [t for cls in self.token_transformers if (t := cls.find(tokens))]
+            for t in sorted(candidates, key=TokenTransformBase.sortby):
+                try: transformed = t.transform(lines)
+                except SyntaxError: continue
+                lines = transformed if apply is None else apply(lines, t, transformed)
+                break
+            else: return lines
+        raise RuntimeError(f'Input transformation still changing after {TRANSFORM_LOOP_LIMIT} iterations. Aborting.')
 
-        raise RuntimeError("Input transformation still changing after %d iterations. Aborting." % TRANSFORM_LOOP_LIMIT)
+    def do_token_transforms(self, lines): return self._walk_token_transforms(lines)
 
     def transform_cell(self, cell: str) -> str:
         'Transforms a cell of input code'
-        if not cell.endswith("\n"):
-            cell += "\n"  # Ensure the cell has a trailing newline
+        if not cell.endswith("\n"): cell += "\n"
         lines = cell.splitlines(keepends=True)
         for transform in self.cleanup_transforms + self.line_transforms: lines = transform(lines)
-
         lines = self.do_token_transforms(lines)
         return "".join(lines)
 
@@ -461,3 +397,37 @@ class TransformerManager:
             lines = self.do_token_transforms(lines)
         except SyntaxError: return 'invalid', None
         return self._check_tokens(lines, ends_with_newline)
+
+
+def _manager() -> TransformerManager:
+    global _default_manager
+    if _default_manager is None: _default_manager = TransformerManager()
+    return _default_manager
+
+
+def transform_cell(src: str) -> str:
+    'Transform notebook syntax (`%`, `%%`, `!`, `?`) into executable Python.'
+    return _manager().transform_cell(src)
+
+
+def check_complete(src: str) -> tuple[str, int | None]:
+    "Return `(status, indent_spaces)` where status is `'complete'`, `'incomplete'`, or `'invalid'`."
+    return _manager().check_complete(src)
+
+
+def _mask_match(lines, t, transformed):
+    end = t.start_line + len(lines) - len(transformed) + 1
+    for j in range(t.start_line, end):
+        col = t.start_col if j == t.start_line else 0
+        lines[j] = lines[j][:col] + ('0' if j == t.start_line else '').ljust(len(lines[j]) - col - 1) + '\n'
+    return lines
+
+
+def mask_lines(
+    lines: list[str], # Cell source lines without trailing newlines (as from `str.splitlines()`)
+) -> list[str] | None:
+    'Mask notebook syntax with equal-length Python placeholders preserving positions, or return None for whole-cell magics.'
+    if not lines: return []
+    raw = [line + '\n' for line in lines]
+    if _cell_magic_idx(leading_indent(raw)) is not None: return None
+    return [line[:-1] for line in _manager()._walk_token_transforms(raw, _mask_match)]

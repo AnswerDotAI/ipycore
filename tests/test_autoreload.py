@@ -5,7 +5,7 @@ import importlib, logging, logging.handlers, os, pickle, sys, textwrap
 
 import pytest
 
-from ipycore import InteractiveShell
+from ipycore import Shell
 
 
 class _ModHelper:
@@ -33,7 +33,7 @@ class _ModHelper:
 @pytest.fixture
 def ar_env(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
-    sh = InteractiveShell()
+    sh = Shell()
     helper = _ModHelper(tmp_path)
     yield sh, helper
     sh.extension_manager.unload_extension('autoreload')
@@ -69,7 +69,7 @@ def test_autoreload_mode2_superreload_class_function_enum_and_error(ar_env, caps
         z = 123
         def foo(y): return y + 3
         class Baz:
-            def __init__(self, x): self.x = x
+            def __init__(self, x): self.x,self.version = x,1
             def bar(self, y): return self.x + y
             @property
             def quux(self): return 42
@@ -96,7 +96,7 @@ def test_autoreload_mode2_superreload_class_function_enum_and_error(ar_env, caps
         x = 10
         def foo(y): return y + 4
         class Baz:
-            def __init__(self, x): self.x = x
+            def __init__(self, x): self.x,self.version = x,2
             def bar(self, y): return self.x + y + 1
             @property
             def quux(self): return 43
@@ -109,6 +109,8 @@ def test_autoreload_mode2_superreload_class_function_enum_and_error(ar_env, caps
     sh.run_cell('pass').raise_error()
     assert capsys.readouterr().err == ''
     assert sh.run_cell(f'{mod_name}.x, foo(0), obj.bar(1), obj.quux, obj.added()').result == (10, 4, 11, 43, 'new')
+    assert sh.run_cell('obj.version, Baz(9).version, Baz(9).added()').result == (1, 2, 'new')
+    assert not hasattr(sys.modules[mod_name], 'z')
     assert not hasattr(sh.user_ns['obj'], 'zzz')
     assert isinstance(sh.user_ns['obj'], sys.modules[mod_name].Baz)
     assert pickle.dumps(sh.user_ns['obj'])
@@ -117,6 +119,19 @@ def test_autoreload_mode2_superreload_class_function_enum_and_error(ar_env, caps
     path.unlink()
     sh.run_cell('pass').raise_error()
     assert sh.run_cell('foo(0)').result == 4
+
+
+def test_autoreload_array_attributes(ar_env):
+    pytest.importorskip('numpy')
+    sh, mods = ar_env
+    sh.run_cell('%load_ext autoreload\n%autoreload 2').raise_error()
+    src = r"""import numpy as np
+class Grid:
+    axes = (np.array([0, 1]), np.array([2, 3]))"""
+    name, path = mods.new(src)
+    sh.run_cell(f'from {name} import Grid\ngrid = Grid()').raise_error()
+    mods.rewrite(path, src.replace('[2, 3]', '[4, 5]'))
+    assert sh.run_cell('grid.axes[1].tolist(), Grid.axes[1].tolist()').result == ([4, 5], [4, 5])
 
 
 def test_autoreload_mode1_aimport_modes_and_reporting(ar_env, capsys):
@@ -145,10 +160,13 @@ def test_autoreload_mode1_aimport_modes_and_reporting(ar_env, capsys):
     finally: logger.removeHandler(handler)
 
     # Skipping via -mod prevents reload until re-enabled.
-    sh.run_cell(f'%aimport -{mod_name}').raise_error()
+    other, other_path = mods.new('val = 10')
+    sh.run_cell(f'%aimport -{mod_name}, {other}').raise_error()
     mods.rewrite(path, 'val = 3\n')
+    mods.rewrite(other_path, 'val = 11')
     sh.run_cell('pass').raise_error()
     assert sh.user_ns[mod_name].val == 2
+    assert sh.user_ns[other].val == 11
 
     sh.run_cell(f'%aimport {mod_name}').raise_error()
     sh.run_cell('%autoreload now').raise_error()

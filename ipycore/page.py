@@ -23,9 +23,9 @@ def as_hook(page_func):
 
 def page(data, start=0, screen_lines=0, pager_cmd=None):
     'Dispatch content through the active shell show_in_pager hook, falling back to inline display_page.'
-    from .interactiveshell import get_ipython
+    from .shell import active_shell
     start = max(0, start)
-    ip = get_ipython()
+    ip = active_shell()
     if ip is not None:
         hook = getattr(getattr(ip, 'hooks', None), 'show_in_pager', None)
         if hook is not None:

@@ -5,7 +5,7 @@ import argparse, importlib, os, sys
 
 import pytest
 
-from ipycore import InteractiveShell
+from ipycore import Shell
 from ipycore.error import UsageError
 from ipycore.magic import (Magics, cell_magic, line_cell_magic, line_magic, magics_class, needs_local_scope,
     no_var_expand, output_can_be_silenced, register_cell_magic, register_line_cell_magic, register_line_magic)
@@ -33,7 +33,7 @@ def test_magics_class_decorators_and_parse_options():
         @line_magic
         def opts(self, line): return self.parse_options(line, 'af:', 'foo', 'bar=')
 
-    sh = InteractiveShell()
+    sh = Shell()
     sh.register_magics(SampleMagics)
     assert sh.run_cell('%echo hi').result == (True, 'hi')
     assert sh.run_cell('%named_line abc').result == 'line:abc'
@@ -67,8 +67,21 @@ def test_magics_class_decorators_and_parse_options():
     assert 'echo' in CleanChild.magics['line'] and 'extra' in CleanChild.magics['line']
 
 
+@pytest.mark.parametrize('prefix,expected', [
+    (' -n1  -r 13', {'n':'1', 'r':'13'}),
+    ('--bar=bubble', {'bar':'bubble'}),
+    ('-f "two words"', {'f':'two words'})])
+def test_parse_options_preserve_non_option_string(prefix, expected):
+    @magics_class
+    class Parser(Magics): pass
+    code = r"""_ = 314 + foo('two  words')"""
+    opts, rest = Parser().parse_options(f'{prefix} {code}', 'n:r:f:', 'bar=', preserve_non_opts=True, posix=True)
+    assert opts == expected
+    assert rest == code
+
+
 def test_function_magic_decorators_and_flags():
-    sh = InteractiveShell()
+    sh = Shell()
     with sh.builtin_trap():
         @register_line_magic
         @needs_local_scope
@@ -150,7 +163,7 @@ def unload_ipython_extension(ip):
 
     monkeypatch.syspath_prepend(str(tmp_path))
     importlib.invalidate_caches()
-    sh = InteractiveShell()
+    sh = Shell()
     try:
         sh.run_cell('%load_ext sample_ext1').raise_error()
         assert 'ext1 load v1' in capsys.readouterr().out

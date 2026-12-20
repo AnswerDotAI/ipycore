@@ -1,7 +1,7 @@
-# Adapted from IPython/tests/test_interactiveshell.py (BSD-3-Clause).
+# Adapted from IPython/tests/{test_interactiveshell,test_ultratb}.py (BSD-3-Clause).
 import asyncio, signal
 import pytest
-from ipycore import interactiveshell
+from ipycore import RunResult
 
 
 def test_run_empty_cell(ip):
@@ -40,6 +40,15 @@ def test_multiline_string_cells(ip):
 def test_syntax_error(ip):
     res = ip.run_cell("raise = 3")
     assert isinstance(res.error_before_exec, SyntaxError)
+    assert 'Traceback' not in ''.join(res.traceback)
+
+    res = ip.run_cell(r"""def inner(): eval('..')
+def outer(): inner()
+outer()""")
+    assert isinstance(res.error_in_exec, SyntaxError)
+    tb = ''.join(res.traceback)
+    assert 'in outer' in tb and 'in inner' in tb and 'shell.py' not in tb
+
 
 def test_last_execution_result(ip):
     result = ip.run_cell("a = 5; a")
@@ -56,8 +65,8 @@ def test_magic_names_in_string(ip):
 
 def test_trailing_newline(ip):
     'test that running !(command) does not raise a SyntaxError'
-    ip.run_cell("!(true)\n", False)
-    ip.run_cell("!(true)\n\n\n", False)
+    asyncio.run(ip.run_cell_async("!(true)\n")).raise_error()
+    asyncio.run(ip.run_cell_async("!(true)\n\n\n")).raise_error()
 
 def test_global_ns(ip):
     "Code in functions must be able to access variables outside them."
@@ -83,27 +92,32 @@ def test_var_expand(ip):
 
 def test_var_expand_local(ip):
     'Test local variable expansion in !system and %magic calls'
-    # !system
+    ip.register_magic(lambda line: line, 'line', 'echo_local')
     ip.run_cell("""def test():
     lvar = "ttt"
+    ret = %echo_local {lvar}
+    return ret
+""")
+    assert ip.run_cell("test()").result == "ttt"
+    ip.run_cell("""async def atest():
+    lvar = "uuu"
     ret = !echo {lvar}
     return ret[0]
 """)
-    res = ip.run_cell("test()").result
-    assert "ttt" in res
+    assert "uuu" in asyncio.run(ip.run_cell_async("await atest()")).result
 
 def test_var_expand_self(ip):
-    """Test variable expansion with the name 'self', which was failing.
+    """Test variable expansion with the name 'self' inside an async class method.
 
     See https://github.com/ipython/ipython/issues/1878#issuecomment-7698218
     """
     ip.run_cell("""class cTest:
   classvar="see me"
-  def test(self):
+  async def test(self):
     res = !echo Variable: {self.classvar}
     return res[0]
 """)
-    assert "see me" in ip.run_cell("cTest().test()").result
+    assert "see me" in asyncio.run(ip.run_cell_async("await cTest().test()")).result
 
 
 def test_bad_var_expand(ip):
@@ -152,12 +166,12 @@ def test_transform_only_once(ip):
 def test_run_cell_async(ip):
     ip.run_cell("import asyncio")
     raw_cell = "await asyncio.sleep(0.01)\n5"
-    coro = ip.run_cell_async(raw_cell, transformed_cell=ip.transform_cell(raw_cell))
+    coro = ip.run_cell_async(raw_cell)
     assert asyncio.iscoroutine(coro)
     loop = asyncio.new_event_loop()
     try: result = loop.run_until_complete(coro)
     finally: loop.close()
-    assert isinstance(result, interactiveshell.ExecutionResult)
+    assert isinstance(result, RunResult)
     assert result.result == 5
 
 @pytest.mark.parametrize('src,expected', [('"a"', 'a'), ('"""a\nb"""', 'a\nb'), ('1;', None), ('1;1;', None), ('1;1', 1)])
@@ -204,19 +218,19 @@ def test_cell_meta(ip, cell, meta):
     seen = []
     ip.events.register('pre_run_cell', seen.append)
     kwargs = {} if meta is None else {'cell_meta':meta}
-    result = asyncio.run(ip.run_cell_async(cell, transformed_cell=ip.transform_cell(cell), **kwargs))
+    result = asyncio.run(ip.run_cell_async(cell, **kwargs))
     assert seen[0].cell_meta == result.info.cell_meta == meta
 
 
 @pytest.mark.parametrize('code', [0,1])
 def test_exit_code(ip, code):
-    ip.system(f'exit {code}')
+    asyncio.run(ip.system(f'exit {code}'))
     assert ip.user_ns['_exit_code'] == code
 
 
 @pytest.mark.skipif(not hasattr(signal, 'SIGALRM'), reason='POSIX signal')
 def test_exit_code_signal(ip):
-    ip.system('kill -ALRM $$')
+    asyncio.run(ip.system('kill -ALRM $$'))
     assert ip.user_ns['_exit_code'] == -signal.SIGALRM
 
 

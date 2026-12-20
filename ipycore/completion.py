@@ -7,12 +7,16 @@ from pathlib import Path
 from jety import Completer, Completion, Inspection, Signature
 from jety.live import inspect_name
 
+from .error import UsageError
+from .magics import _timeit_args
+from .transform import _cell_magic_idx, leading_indent
+
 __all__ = ['complete_shell', 'inspect_shell', 'inspect_magic']
 
 _magic_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2})([A-Za-z0-9_]*)\Z')
 _magic_tail_re = re.compile(r'[A-Za-z0-9_]*')
 _cd_re = re.compile(r'^\s*%cd\s+(?:-[a-zA-Z]+\s+)*([^\s]*)\Z')
-_cmd_path_re = re.compile(r"""^\s*(?:!{1,2}\S*|%[A-Za-z_]\w*)\s+(?:.*\s)?((?:[^\s'"()[\]{},;]*/)+[^\s'"()[\]{},;]*)\Z""")
+_cmd_path_re = re.compile(r"""^\s*(?:[A-Za-z_]\w*\s*=\s*)?(!\S*|%[A-Za-z_]\w*)\s+(?:.*\s)?([^\s'"()[\]{},;]+)\Z""")
 _bare_path_re = re.compile(r"""(?:^|[\s(=,;])((?:/|\.\.?/|~/)[^\s'"()[\]{},;]*)\Z""")
 _path_tail_re = re.compile(r"""[^\s'"/()[\]{},;]*""")
 _magic_line_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2}[A-Za-z0-9_]*)')
@@ -23,8 +27,7 @@ _str_tok_re = re.compile(r"""#.*$|'''(?:\\.|(?!''').)*'''|\"\"\"(?:\\.|(?!\"\"\"
 def _magic_completions(shell, code, pos, src, line):
     if not (m := _magic_re.match(line)): return None
     prefix, part = m.groups()
-    if prefix == '%%' and (m.start(1) > 0 or any(l.strip() and not l.lstrip().startswith('#') for l in src[:len(src) - len(line)].splitlines())):
-        return None
+    if prefix == '%%' and _cell_magic_idx(leading_indent(code.splitlines(keepends=True))) != src.count('\n'): return None
     kind = 'cell' if prefix == '%%' else 'line'
     tail = _magic_tail_re.match(code[pos:])
     end = pos + (len(tail.group(0)) if tail else 0)
@@ -54,7 +57,7 @@ def _open_string(line):
     return None
 
 
-def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False):
+def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False, quote=None, shell=False):
     dir_part, sep, name_part = raw_path.rpartition('/')
     if sep: base = Path(dir_part + '/').expanduser() if dir_part in ('', '~') else Path(dir_part).expanduser()
     else: base = Path.cwd()
@@ -71,6 +74,8 @@ def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False):
         is_dir = entry.is_dir()
         if dirs_only and not is_dir: continue
         text = entry.name + ('/' if is_dir else '')
+        if quote: text = text.replace('\\', '\\\\').replace(quote, '\\'+quote)
+        elif shell and os.name == 'posix': text = re.sub(r'([^\w@%+=:,./-])', r'\\\1', text)
         items.append(Completion(text, start, end, 'folder' if is_dir else 'path', '', rank=2))
     return items
 
@@ -89,23 +94,24 @@ def _path_completions(code, cursor_pos, line, in_str):
     tail_len = len(tail.group(0)) if tail else 0
     if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, tail_len, dirs_only=True)
     if in_str is not None:
-        before, _, content = in_str
-        if not before.rstrip().endswith('['):
-            if content.startswith(('/', './', '../', '~/')) or '/' in content: return _list_path(content, cursor_pos, tail_len)
-            if content and (items := _list_path(content, cursor_pos, tail_len)): return items
-        return None
-    if m := _cmd_path_re.match(line): return _list_path(m.group(1), cursor_pos, tail_len)
+        before, quote, content = in_str
+        if not content or before.rstrip().endswith('['): return None
+        items = _list_path(content, cursor_pos, tail_len, quote=quote)
+        return items if '/' in content else items or None
+    if m := _cmd_path_re.match(line):
+        cmd, path = m.groups()
+        if cmd.startswith('!') or cmd == '%run' or '/' in path: return _list_path(path, cursor_pos, tail_len, shell=True)
     if m := _bare_path_re.search(line): return _bare_path_completions(line, m, cursor_pos, tail_len)
     return None
 
 
 def _completer(shell):
-    if shell._completer is None: shell._completer = Completer(shell.user_ns)
+    if shell._completer is None: shell._completer = Completer(shell.ns)
     return shell._completer
 
 
 def complete_shell(
-    shell, # Active InteractiveShell
+    shell, # Active Shell
     code: str, # Full cell text
     cursor_pos: int | None = None, # Character offset in code (defaults to end)
     *,
@@ -117,6 +123,13 @@ def complete_shell(
     line = src.rsplit('\n', 1)[-1]
     in_str = _open_string(line)
     if in_str is None and (res := _magic_completions(shell, code, pos, src, line)) is not None: return res
+    if (m := _magic_line_re.match(line)) and m[1] == '%timeit':
+        try: _, stmt = _timeit_args(line[m.end():])
+        except UsageError: return []
+        if not stmt: return []
+        # Keep Jety's replacement offsets relative to the whole cell.
+        code = src[:pos-len(line)] + stmt.rjust(len(line)) + code[pos:]
+        line = stmt
     if (res := _path_completions(code, pos, line, in_str)) is not None: return res
     c = _completer(shell)
     return c.acomplete(code, pos) if async_ else c.complete(code, pos)
@@ -148,7 +161,7 @@ def inspect_magic(shell, name, detail_level=0):
 
 
 def inspect_shell(
-    shell, # Active InteractiveShell
+    shell, # Active Shell
     code: str, # Full cell text
     cursor_pos: int | None = None, # Character offset in code (defaults to end)
     detail_level: int = 0, # Use 1 to include source code

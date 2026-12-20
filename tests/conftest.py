@@ -1,6 +1,6 @@
 import pytest
-from ipycore.interactiveshell import InteractiveShell
+from ipycore import Shell
 
 
 @pytest.fixture
-def ip(): return InteractiveShell()
+def ip(): return Shell()

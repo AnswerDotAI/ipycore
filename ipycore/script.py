@@ -26,17 +26,24 @@ if os.name == 'nt':
 else: _native_argv = shlex.split
 
 
-def arg_split(line, posix=False, strict=True):
-    'Split magic arguments; with strict=False, retain any unfinished final token.'
+def _split_args(line, posix, strict):
     lex = shlex.shlex(line, posix=posix)
     lex.whitespace_split, lex.commenters = True, ''
-    out = []
+    args, offsets = [], [0]
     try:
-        for token in lex: out.append(token)
+        for token in lex:
+            args.append(token)
+            offsets.append(lex.instream.tell())
     except ValueError:
         if strict: raise
-        out.append(lex.token)
-    return out
+        args.append(lex.token)
+        offsets.append(len(line))
+    return args, offsets
+
+
+def arg_split(line, posix=False, strict=True):
+    'Split magic arguments; with strict=False, retain any unfinished final token.'
+    return _split_args(line, posix, strict)[0]
 
 
 def script_argv(line):
@@ -87,8 +94,9 @@ def run_script(shell, tokens, interactive):
 
     path = Path(filename)
     if interactive:
-        mod, old_name = shell.user_module, shell.user_ns['__name__']
-        mod.__name__, mod.__file__ = '__main__', filename
+        mod, ns = shell.user_module, shell.ns
+        old_name = ns['__name__']
+        ns['__name__'], ns['__file__'] = '__main__', filename
     else:
         key = os.path.abspath(filename)
         mod = shell._main_mod_cache.get(key)
@@ -97,17 +105,20 @@ def run_script(shell, tokens, interactive):
             mod.__dict__.clear()
             mod.__name__ = '__main__'
         mod.__file__ = key
+        ns = mod.__dict__
 
     old_argv, old_main = sys.argv, sys.modules['__main__']
-    sys.argv, sys.modules['__main__'] = argv, mod
+    sys.argv = argv
+    if ns is mod.__dict__: sys.modules['__main__'] = mod
     try:
-        ns = mod.__dict__
         _safe_execfile(shell, path, ns)
-        if interactive: ns['__name__'] = old_name
-        else:
+        if not interactive:
             ns.pop('__name__', None)
-            shell.user_ns.update((k,v) for k,v in ns.items() if k != '__file__')
+            shell.ns.update((k,v) for k,v in ns.items() if k != '__file__')
     finally:
-        shell.user_ns['__builtins__'] = builtins
-        sys.argv, sys.modules['__main__'] = old_argv, old_main
-        if '__mp_main__' in sys.modules: sys.modules['__mp_main__'] = old_main
+        if interactive: ns['__name__'] = old_name
+        shell.ns['__builtins__'] = builtins
+        sys.argv = old_argv
+        if ns is mod.__dict__:
+            sys.modules['__main__'] = old_main
+            if '__mp_main__' in sys.modules: sys.modules['__mp_main__'] = old_main

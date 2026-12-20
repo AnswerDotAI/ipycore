@@ -2,6 +2,7 @@
 # Copyright (c) IPython Development Team. BSD-3-Clause.
 import sys
 from base64 import b64decode
+from pathlib import Path
 import pytest
 
 from ipycore.display import HTML, Image, JSON, Pretty, SVG, capture_output, display, display_html, display_png
@@ -60,6 +61,21 @@ def test_image_mimes(ip):
     with ip.builtin_trap(), capture_output() as cap: display_png(payload, raw=True, metadata={"width": 16})
     raw, = cap.outputs
     assert (raw.data, raw.metadata) == ({"image/png": payload}, {"image/png": {"width": 16}})
+
+
+@pytest.mark.parametrize("name,mime", [("2x2.png", "image/png"), ("2x2.jpg", "image/jpeg")])
+def test_retina_image(ip, name, mime):
+    path = Path(__file__).with_name(name)
+    img = Image(filename=path, retina=True)
+    data, meta = ip.display_formatter.format(img)
+    assert b64decode(data[mime]) == path.read_bytes()
+    assert (img.width, img.height) == (1, 1)
+    assert meta[mime]["width"] == meta[mime]["height"] == 1
+
+
+@pytest.mark.parametrize("kwargs", [{}, dict(filename=__file__, embed=True), dict(data=b"not an image", format="badformat", embed=True)])
+def test_image_invalid_input(kwargs):
+    with pytest.raises(ValueError): Image(**kwargs)
 
 
 @pytest.mark.parametrize("cell,expected", [

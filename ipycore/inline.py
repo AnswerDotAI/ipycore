@@ -56,12 +56,11 @@ def _owner_matches(manager, shell, ctx):
 
 
 def _managers_for(shell, ctx):
-    out = []
-    for m in Gcf.get_all_fig_managers():
-        mc = _ref(m, '_ipycore_ctx')
-        if ctx is not None and mc is ctx: out.append(m)
-        elif (mc is None or not mc._active) and _owner_matches(m, shell, ctx): out.append(m)
-    return out
+    def visible(m):
+        owner = _ref(m, '_ipycore_ctx')
+        if ctx is not None and owner is ctx: return True
+        return (owner is None or not owner._active) and _owner_matches(m, shell, ctx)
+    return [m for m in Gcf.get_all_fig_managers() if visible(m)]
 
 
 def close_shell_figures(shell):
@@ -122,19 +121,15 @@ show._draw_called = False
 
 def flush_figures():
     ctx = _exec_ctx.get()
-    if ctx is not None:
-        if not ctx.inline_draw_called: return
-        try: show()
-        except Exception: ctx.shell.showtraceback()
-        finally: ctx.inline_draw_called = False
-        return
-    if not show._draw_called: return
-    ip = active_shell()
+    if not (ctx.inline_draw_called if ctx else show._draw_called): return
+    ip = ctx.shell if ctx else active_shell()
     try: show()
     except Exception:
         if ip is None: raise
         ip.showtraceback()
-    finally: show._draw_called = False
+    finally:
+        if ctx: ctx.inline_draw_called = False
+        else: show._draw_called = False
 
 
 def print_figure(fig, fmt="png"):

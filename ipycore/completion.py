@@ -29,8 +29,7 @@ def _magic_completions(shell, code, pos, src, line):
     prefix, part = m.groups()
     if prefix == '%%' and _cell_magic_idx(leading_indent(code.splitlines(keepends=True))) != src.count('\n'): return None
     kind = 'cell' if prefix == '%%' else 'line'
-    tail = _magic_tail_re.match(code[pos:])
-    end = pos + (len(tail.group(0)) if tail else 0)
+    end = _magic_tail_re.match(code, pos).end()
     start = pos - len(prefix) - len(part)
     names = sorted(k for k in shell.magics[kind] if k.startswith(part))
     return [Completion(prefix + k, start, end, 'magic', '', rank=1) for k in names]
@@ -57,13 +56,10 @@ def _open_string(line):
     return None
 
 
-def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False, quote=None, shell=False):
+def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, quote=None, shell=False):
     dir_part, sep, name_part = raw_path.rpartition('/')
-    if sep: base = Path(dir_part + '/').expanduser() if dir_part in ('', '~') else Path(dir_part).expanduser()
-    else: base = Path.cwd()
-    if not base.is_dir(): return []
+    base = Path(dir_part + sep).expanduser()
     start = cursor_pos - len(name_part)
-    end = cursor_pos + tail_len
     show_hidden = name_part.startswith('.')
     items = []
     try: entries = sorted(os.scandir(base), key=lambda e: (not e.is_dir(), e.name.lower()))
@@ -80,28 +76,27 @@ def _list_path(raw_path, cursor_pos, tail_len=0, *, dirs_only=False, quote=None,
     return items
 
 
-def _bare_path_completions(line, m, cursor_pos, tail_len):
+def _bare_path_completions(line, m, cursor_pos, end):
     raw = m.group(1)
-    if raw.startswith(('./', '../', '~/')): return _list_path(raw, cursor_pos, tail_len)
+    if raw.startswith(('./', '../', '~/')): return _list_path(raw, cursor_pos, end)
     before = line[:m.start(1)].rstrip()
     is_cmd = line.lstrip().startswith(('!', '%'))
     if raw.count('/') == 1 and not is_cmd and _val_end_re.search(before): return None
-    return _list_path(raw, cursor_pos, tail_len) or None
+    return _list_path(raw, cursor_pos, end) or None
 
 
 def _path_completions(code, cursor_pos, line, in_str):
-    tail = _path_tail_re.match(code[cursor_pos:])
-    tail_len = len(tail.group(0)) if tail else 0
-    if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, tail_len, dirs_only=True)
+    end = _path_tail_re.match(code, cursor_pos).end()
+    if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, end, dirs_only=True)
     if in_str is not None:
         before, quote, content = in_str
         if not content or before.rstrip().endswith('['): return None
-        items = _list_path(content, cursor_pos, tail_len, quote=quote)
+        items = _list_path(content, cursor_pos, end, quote=quote)
         return items if '/' in content else items or None
     if m := _cmd_path_re.match(line):
         cmd, path = m.groups()
-        if cmd.startswith('!') or cmd == '%run' or '/' in path: return _list_path(path, cursor_pos, tail_len, shell=True)
-    if m := _bare_path_re.search(line): return _bare_path_completions(line, m, cursor_pos, tail_len)
+        if cmd.startswith('!') or cmd == '%run' or '/' in path: return _list_path(path, cursor_pos, end, shell=True)
+    if m := _bare_path_re.search(line): return _bare_path_completions(line, m, cursor_pos, end)
     return None
 
 
@@ -149,10 +144,12 @@ def _magic_token_at(code, pos):
 def inspect_magic(shell, name, detail_level=0):
     'Inspect a registered line or cell magic using jety live introspection.'
     raw = name.strip()
-    if raw.startswith('%%'): prefix, bare, fn = '%%', raw[2:], shell.magics['cell'].get(raw[2:])
-    elif raw.startswith('%'): prefix, bare, fn = '%', raw[1:], shell.magics['line'].get(raw[1:])
-    else: prefix, bare, fn = '', raw, shell.magics['line'].get(raw) or shell.magics['cell'].get(raw)
-    if fn is None or not bare: return None
+    prefix = '%%' if raw.startswith('%%') else '%' if raw.startswith('%') else ''
+    bare = raw.removeprefix(prefix)
+    if not bare: return None
+    fn = shell.magics['cell' if prefix=='%%' else 'line'].get(bare)
+    if not prefix and not fn: fn = shell.magics['cell'].get(bare)
+    if fn is None: return None
     info = inspect_name({bare: fn}, bare, detail_level=detail_level)
     if info is None or not prefix: return info
     sigs = tuple(Signature(prefix + s.label, s.parameters, s.documentation) for s in info.signatures)

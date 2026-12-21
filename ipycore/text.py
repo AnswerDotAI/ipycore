@@ -60,37 +60,14 @@ class FullEvalFormatter(Formatter):
         In [4]: f.format('{3*2}')
         Out[4]: '6'
     """
-    # copied from Formatter._vformat with minor changes to allow eval
-    # and replace the format_spec code with slicing
     def vformat(self, format_string: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> str:
-        result = []
-        for literal_text, field_name, format_spec, conversion in self.parse(
-            format_string
-        ):
-            # output the literal text
-            if literal_text: result.append(literal_text)
-
-            # if there's a field, output it
-            if field_name is not None:
-                # this is some markup, find the object and do
-                # the formatting
-
-                if format_spec:
-                    # override format spec, to allow slicing:
-                    field_name = ':'.join([field_name, format_spec])
-
-                # eval the contents of the field for the object
-                # to be formatted
-                obj = eval(field_name, dict(kwargs))
-
-                # do any conversion on the resulting object
-                # type issue in typeshed, fined in https://github.com/python/typeshed/pull/11377
-                obj = self.convert_field(obj, conversion)
-
-                # format the object and append to the result
-                result.append(self.format_field(obj, ''))
-
-        return ''.join(result)
+        def render(literal, field, spec, conversion):
+            if field is None: return literal
+            # Formatter splits at the colon, even inside a slice.
+            if spec: field += ':' + spec
+            value = self.convert_field(eval(field, dict(kwargs)), conversion)
+            return literal + self.format_field(value, '')
+        return ''.join(render(*part) for part in self.parse(format_string))
 
 
 class DollarFormatter(FullEvalFormatter):

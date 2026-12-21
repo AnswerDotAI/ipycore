@@ -152,6 +152,14 @@ def test_pprint_break():
     assert output == expected
 
 
+def test_flush_keeps_the_current_column():
+    out = StringIO()
+    p = pretty.RepresentationPrinter(out, max_width=12)
+    for value in ([1, 2], [3, 4]):
+        p.pretty(value)
+        p.flush()
+    assert out.getvalue() == "[1, 2][3, 4]"
+
 def test_pprint_break_repr():
     """
     Test that p.break_ is used in repr
@@ -354,6 +362,7 @@ _deque_self.append(_deque_self)
     "obj, expected",
     [
         (deque(), "deque([])"),
+        (deque([1], maxlen=2), "deque([1], maxlen=2)"),
         (
             deque(i for i in range(1000, 1020)),
             """deque([1000,

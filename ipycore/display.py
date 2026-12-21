@@ -187,13 +187,6 @@ class DisplayHandle:
     def update(self, obj, **kwargs): update_display(obj, display_id=self.display_id, **kwargs)
 
 
-def _format_display_obj(shell, obj, *, raw, include, exclude, metadata):
-    if raw: return obj, metadata or {}
-    with shell.user_code(): data, md = shell.format(obj, include=include, exclude=exclude)
-    if not data: return None, None
-    return data, (_merge(deepcopy(md), metadata) if metadata else md)
-
-
 def display(
     *objs, # Objects or raw MIME bundles to publish
     include=None, # Optional collection of MIME types to include
@@ -218,7 +211,11 @@ def display(
 
     sink = active_display_sink()
     for obj in objs:
-        data, md = _format_display_obj(shell, obj, raw=raw, include=include, exclude=exclude, metadata=metadata)
+        if raw: data,md = obj,metadata or {}
+        else:
+            with shell.user_code(): data,md = shell.format(obj, include=include, exclude=exclude)
+            if not data: continue
+            if metadata: md = _merge(deepcopy(md), metadata)
         if data is not None: sink.display(data, md, transient, update=update)
     if display_id: return handle
 

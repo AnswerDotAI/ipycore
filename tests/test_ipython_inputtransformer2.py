@@ -148,6 +148,8 @@ def test_check_make_token_by_line_never_ends_empty():
         for c in printable:
             assert make_tokens_by_line(c)[-1] != []
             for k in printable: assert make_tokens_by_line(c + k)[-1] != []
+    tokens = list(ipt2.generate_tokens_catch_errors(iter(['value = (1,']).__next__, ['EOF']))
+    assert tokens[-1].start >= tokens[-2].end
 
 
 def check_find(transformer, case, match=True):

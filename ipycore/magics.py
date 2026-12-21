@@ -59,31 +59,28 @@ def _display_magic(cls, line, cell):
     display(cls(cell))
 
 
-async def _wait_group_gone(proc, timeout=0.2):
-    deadline = time.monotonic() + timeout
-    if proc.returncode is None:
-        with suppress(TimeoutError): await asyncio.wait_for(proc.wait(), timeout)
-    while True:
-        try: os.killpg(proc.pid, 0)
-        except ProcessLookupError: return
-        rem = deadline - time.monotonic()
-        if rem <= 0: return
-        await asyncio.sleep(min(0.01, rem))
+async def _interrupt_group(proc):
+    "Interrupt the process group before aproc reaps its direct child."
+    try: os.killpg(proc.pid, signal.SIGINT)
+    except ProcessLookupError: return
+    # A pipeline or background child may outlive the shell and hold pipes open.
+    try:
+        async with asyncio.timeout(0.2):
+            await proc.wait()
+            while True:
+                os.killpg(proc.pid, 0)
+                await asyncio.sleep(0.01)
+    except (ProcessLookupError, TimeoutError): pass
+    finally:
+        with suppress(ProcessLookupError): os.killpg(proc.pid, signal.SIGKILL)
 
 
 @asynccontextmanager
 async def _command(shell, proc):
-    "Interrupt the command's process group before aproc reaps its direct child."
     with shell._wrap_command(proc):
         try: yield
         except BaseException:
-            if os.name == 'posix':
-                with suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGINT)
-                    # A background child or pipeline may outlive its shell and keep pipes open.
-                    try: await _wait_group_gone(proc, 0.2)
-                    finally:
-                        with suppress(ProcessLookupError): os.killpg(proc.pid, signal.SIGKILL)
+            if os.name == 'posix': await _interrupt_group(proc)
             raise
 
 

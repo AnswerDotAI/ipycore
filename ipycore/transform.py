@@ -19,24 +19,13 @@ def generate_tokens_catch_errors(readline, extra_errors_to_catch: list[str] | No
     assert extra_errors_to_catch is None or isinstance(extra_errors_to_catch, list)
     errors_to_catch = default_errors_to_catch + (extra_errors_to_catch or [])
 
-    tokens = []
+    token = None
     try:
-        for token in tokenize.generate_tokens(readline):
-            tokens.append(token)
-            yield token
+        for token in tokenize.generate_tokens(readline): yield token
     except tokenize.TokenError as exc:
-        if any(error in exc.args[0] for error in errors_to_catch):
-            if tokens:
-                start = tokens[-1].start[0], tokens[-1].end[0]
-                end = start
-                line = tokens[-1].line
-            else:
-                start = end = (1, 0)
-                line = ""
-            yield TokenInfo(tokenize.ERRORTOKEN, "", start, end, line)
-        else:
-            # Catch EOF
-            raise
+        if not any(err in exc.args[0] for err in errors_to_catch): raise
+        pos = token.end if token else (1, 0)
+        yield TokenInfo(tokenize.ERRORTOKEN, "", pos, pos, token.line if token else "")
 
 
 def leading_indent(lines):
@@ -142,49 +131,33 @@ class MagicAssign(TokenTransformBase):
     def find(cls, tokens_by_line):
         'Find the first magic assignment (a = %foo) in the cell.'
         for line in tokens_by_line:
-            assign_ix = _find_assign_op(line)
-            if (
-                (assign_ix is not None)
-                and (len(line) > assign_ix + 2)
-                and (line[assign_ix + 1].string == "%")
-                and (line[assign_ix + 2].type == tokenize.NAME)
-            ):
-                return cls(line[assign_ix + 1].start)
+            i = _find_assign_op(line)
+            if i is not None and i+2 < len(line) and line[i+1].string == '%' and line[i+2].type == tokenize.NAME:
+                return cls(line[i+1].start)
 
     def transform(self, lines): return self._rewrite_line(lines, lambda rhs: _tr_magic(rhs[1:]))
 
+
+def _assignments(tokens_by_line):
+    for line in tokens_by_line:
+        i = _find_assign_op(line)
+        if i is not None and i+1 < len(line) and not line[i].line.lstrip().startswith('='): yield line,i+1
 
 class SystemAssign(TokenTransformBase):
     'Transformer for assignments from system commands (a = !foo)'
 
     @classmethod
     def find_pre_312(cls, tokens_by_line):
-        for line in tokens_by_line:
-            assign_ix = _find_assign_op(line)
-            if (
-                (assign_ix is not None)
-                and not line[assign_ix].line.strip().startswith("=")
-                and (len(line) >= assign_ix + 2)
-                and (line[assign_ix + 1].type == tokenize.ERRORTOKEN)
-            ):
-                ix = assign_ix + 1
-                while ix < len(line) and line[ix].type == tokenize.ERRORTOKEN:
-                    if line[ix].string == "!": return cls(line[ix].start)
-                    elif not line[ix].string.isspace(): break
-                    ix += 1
+        for line,i in _assignments(tokens_by_line):
+            while i < len(line) and line[i].type == tokenize.ERRORTOKEN:
+                if line[i].string == "!": return cls(line[i].start)
+                if not line[i].string.isspace(): break
+                i += 1
 
     @classmethod
     def find_post_312(cls, tokens_by_line):
-        for line in tokens_by_line:
-            assign_ix = _find_assign_op(line)
-            if (
-                (assign_ix is not None)
-                and not line[assign_ix].line.strip().startswith("=")
-                and (len(line) >= assign_ix + 2)
-                and (line[assign_ix + 1].type == tokenize.OP)
-                and (line[assign_ix + 1].string == "!")
-            ):
-                return cls(line[assign_ix + 1].start)
+        for line,i in _assignments(tokens_by_line):
+            if line[i].type == tokenize.OP and line[i].string == '!': return cls(line[i].start)
 
     @classmethod
     def find(cls, tokens_by_line):

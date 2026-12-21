@@ -82,6 +82,23 @@ def active_shell():
 
 
 @contextmanager
+def _trap_builtin():
+    "Share one temporary get_ipython binding across overlapping standalone shells."
+    global _builtin_depth, _builtin_saved
+    with _builtin_lock:
+        if not _builtin_depth:
+            _builtin_saved = getattr(builtins, 'get_ipython', _MISSING)
+            builtins.get_ipython = active_shell
+        _builtin_depth += 1
+    try: yield
+    finally:
+        with _builtin_lock:
+            _builtin_depth -= 1
+            if not _builtin_depth and _builtin_saved is not active_shell:
+                if _builtin_saved is not _MISSING: builtins.get_ipython = _builtin_saved
+                elif getattr(builtins, 'get_ipython', None) is active_shell: del builtins.get_ipython
+
+@contextmanager
 def _activate_ctx(ctx: _ExecCtx):
     tok = _exec_ctx.set(ctx)
     try: yield ctx
@@ -225,9 +242,7 @@ class _StepInUserCode:
                 except StopIteration as stop: return stop.value
                 val, exc = None, None
                 try: val = yield yielded
-                except GeneratorExit:
-                    if hasattr(it, 'close'): it.close()
-                    raise
+                except GeneratorExit: raise
                 except BaseException as e: exc = e
         finally:
             if hasattr(it, 'close'): it.close()
@@ -282,6 +297,7 @@ class Shell(IPythonCompat):
         self._guard_ast = guard_ast
         self._wrap_command = (lambda proc: nullcontext()) if wrap_command is None else wrap_command
 
+        self.config = {}
         self.default_session = Session(self)
         self._completer = None
         self._main_mod_cache = {}
@@ -345,10 +361,9 @@ class Shell(IPythonCompat):
 
     def user_vars(self, types=None) -> dict:
         'Return user variables in `ns`, excluding `_`-prefixed names and unchanged hidden bindings.'
-        missing = object()
         type_names = set(types.split() if isinstance(types, str) else types) if types else None
         return {name: val for name, val in self.ns.copy().items()
-            if not name.startswith('_') and self.user_ns_hidden.get(name, missing) is not val
+            if not name.startswith('_') and self.user_ns_hidden.get(name, _MISSING) is not val
             and (type_names is None or type(val).__name__ in type_names)}
 
     def format(self, obj, include=None, exclude=None):
@@ -410,25 +425,8 @@ class Shell(IPythonCompat):
     @contextmanager
     def builtin_trap(self):
         'Ensure `get_ipython()` resolves to this shell safely across concurrent threads.'
-        global _builtin_depth, _builtin_saved
-        ctx_cm = _activate_ctx(_ExecCtx(shell=self, session=self.default_session)) if self._ctx() is None else nullcontext()
-        tracked = not _builtins_installed
-        with ctx_cm:
-            if tracked:
-                with _builtin_lock:
-                    if _builtin_depth == 0:
-                        _builtin_saved = getattr(builtins, 'get_ipython', _MISSING)
-                        if _builtin_saved is not active_shell: builtins.get_ipython = active_shell
-                    _builtin_depth += 1
-            try: yield
-            finally:
-                if tracked:
-                    with _builtin_lock:
-                        _builtin_depth -= 1
-                        if _builtin_depth == 0 and _builtin_saved is not active_shell:
-                            if _builtin_saved is _MISSING:
-                                if getattr(builtins, 'get_ipython', _MISSING) is active_shell: del builtins.get_ipython
-                            else: builtins.get_ipython = _builtin_saved
+        ctx = nullcontext() if self._ctx() else _activate_ctx(_ExecCtx(self, self.default_session))
+        with ctx, (nullcontext() if _builtins_installed else _trap_builtin()): yield
 
     def check_complete(self, code: str): return self.input_transformer_manager.check_complete(code)
 

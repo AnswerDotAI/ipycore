@@ -270,5 +270,4 @@ def unload_ipython_extension(ip):
         try: ip.events.unregister(evt, fn)
         except ValueError: pass
     for name in ('autoreload', 'aimport'): ip.magics['line'].pop(name, None)
-    if hasattr(ip, 'magics_manager'): ip.magics_manager.registry.pop('AutoreloadMagics', None)
     ip._autoreload_magics = None

@@ -45,7 +45,7 @@ def test_magics_class_decorators_and_parse_options():
     assert 'foo' in opts and opts.bar == 'bubble' and rest == 'tail'
     assert opts['f'] == ('c:x' if os.name == 'posix' else 'c:\\x')
 
-    m = sh.magics_manager.registry['SampleMagics']
+    m = SampleMagics(sh)
     o_list, a_list = m.parse_options('-f one -f two x y', 'f:', mode='list', list_all=True)
     assert o_list.f == ['one', 'two'] and a_list == ['x', 'y']
     with pytest.raises(UsageError): m.parse_options('--unknown', 'a')

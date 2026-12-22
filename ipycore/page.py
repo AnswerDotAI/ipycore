@@ -2,18 +2,16 @@
 # Adapted from IPython/core/page.py (BSD-3-Clause).
 
 from .display import display
-from .error import TryNext
 
 __all__ = ['display_page', 'as_hook', 'page']
 
 
 def display_page(strng, start=0, screen_lines=25):
-    'Display content inline via display_data without terminal paging.'
-    if isinstance(strng, dict): data = strng
-    else:
+    'Display text from `start` or a complete MIME bundle. Inline display ignores `screen_lines`.'
+    if not isinstance(strng, dict):
         if start: strng = '\n'.join(strng.splitlines()[start:])
-        data = {'text/plain': strng}
-    display(data, raw=True)
+        strng = {'text/plain': strng}
+    display(strng, raw=True)
 
 
 def as_hook(page_func):
@@ -22,15 +20,8 @@ def as_hook(page_func):
 
 
 def page(data, start=0, screen_lines=0, pager_cmd=None):
-    'Dispatch content through the active shell show_in_pager hook, falling back to inline display_page.'
+    'Use the active pager. Without a shell, display inline.'
     from .shell import active_shell
-    start = max(0, start)
     ip = active_shell()
-    if ip is not None:
-        hook = getattr(getattr(ip, 'hooks', None), 'show_in_pager', None)
-        if hook is not None:
-            try:
-                hook(data, start=start, screen_lines=screen_lines)
-                return
-            except TryNext: pass
-    display_page(data, start=start, screen_lines=screen_lines)
+    show = ip.hooks.show_in_pager if ip is not None else display_page
+    show(data, start=max(0, start), screen_lines=screen_lines)

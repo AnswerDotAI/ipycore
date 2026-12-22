@@ -1,4 +1,4 @@
-'Magic classes, decorators, and manager compatible with IPython.core.magic.'
+'Magic classes and decorators compatible with IPython.core.magic.'
 # Copyright (C) 2001 Janko Hauser; 2001 Fernando Perez; 2008 The IPython Development Team. BSD-3-Clause.
 
 import os, sys
@@ -11,7 +11,7 @@ from .script import _split_args
 
 __all__ = [
     'MAGIC_NO_VAR_EXPAND_ATTR', 'MAGIC_OUTPUT_CAN_BE_SILENCED',
-    'Magics', 'MagicsManager',
+    'Magics',
     'magics_class', 'line_magic', 'cell_magic', 'line_cell_magic',
     'register_line_magic', 'register_cell_magic', 'register_line_cell_magic',
     'needs_local_scope', 'no_var_expand', 'output_can_be_silenced',
@@ -22,9 +22,9 @@ MAGIC_NO_VAR_EXPAND_ATTR = '_ipython_magic_no_var_expand'
 MAGIC_OUTPUT_CAN_BE_SILENCED = '_ipython_magic_output_can_be_silenced'
 _MAGIC_ATTR = '_ipycore_magics'
 
-magic_kinds = ('line', 'cell')
-magic_spec = ('line', 'cell', 'line_cell')
 magic_escapes = dict(line='%', cell='%%')
+magic_kinds = tuple(magic_escapes)
+magic_spec = (*magic_kinds, 'line_cell')
 
 
 def validate_type(magic_kind):
@@ -33,6 +33,7 @@ def validate_type(magic_kind):
 
 def record_magic(dct, magic_kind, magic_name, func):
     'Store func in a {line, cell} magic registry under magic_name.'
+    validate_type(magic_kind)
     if magic_kind == 'line_cell': dct['line'][magic_name] = dct['cell'][magic_name] = func
     else: dct[magic_kind][magic_name] = func
 
@@ -67,7 +68,6 @@ def magics_class(cls):
 
 
 def _method_magic_marker(magic_kind):
-    validate_type(magic_kind)
     def _attach(func, name):
         marks = getattr(func, _MAGIC_ATTR, None)
         if marks is None: setattr(func, _MAGIC_ATTR, [(magic_kind, name)])
@@ -94,7 +94,6 @@ def _resolve_active_shell(caller):
 
 
 def _function_magic_marker(magic_kind):
-    validate_type(magic_kind)
     def magic_deco(arg):
         ip = _resolve_active_shell(sys._getframe(1))
         if callable(arg):
@@ -155,27 +154,3 @@ class Magics:
             if kwargs.get('preserve_non_opts'): args = arg_str[offsets[len(tokens)-len(args)]:].lstrip()
             else: args = ' '.join(args)
         return AttrDict(odict), args
-
-
-class MagicsManager:
-    'Registry of line and cell magic functions and Magics class instances.'
-    def __init__(self, shell=None):
-        self.shell = shell
-        self.magics = dict(line={}, cell={})
-        self.registry = {}
-
-    def lsmagic(self): return self.magics
-
-    def register(self, *magic_objects):
-        'Register one or more @magics_class classes or Magics instances.'
-        for m in magic_objects:
-            if not getattr(m, 'registered', False):
-                raise ValueError(f'Class of magics {m!r} was constructed without the @magics_class decorator')
-            if isinstance(m, type): m = m(shell=self.shell)
-            self.registry[m.__class__.__name__] = m
-            for mtype in magic_kinds: self.magics[mtype].update(m.magics[mtype])
-
-    def register_function(self, func, magic_kind='line', magic_name=None):
-        'Register a standalone callable as a line, cell, or line_cell magic.'
-        validate_type(magic_kind)
-        record_magic(self.magics, magic_kind, magic_name or func.__name__, func)

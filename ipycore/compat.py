@@ -2,16 +2,17 @@
 # Copyright (C) 2001 Janko Hauser; 2001-2007 Fernando Perez;
 # 2008-2011 The IPython Development Team. BSD-3-Clause.
 
-import inspect, sys, types
+import inspect, os, sys, types
 from dataclasses import dataclass
+from io import StringIO
 
 from fastcore.aio import maybe_await, then
 
 from .display import semicolon_at_end_of_expression
 from .error import TryNext, UsageError
 from .magic import MAGIC_NO_VAR_EXPAND_ATTR, MAGIC_OUTPUT_CAN_BE_SILENCED
-from .magics import _foreground, _run_command
-from .text import DollarFormatter
+from .magics import _run_command
+from .text import DollarFormatter, SList
 
 __all__ = ['ExecutionInfo', 'IPythonCompat', 'ResultCompat']
 
@@ -48,21 +49,12 @@ class ResultCompat:
         if self.error is not None: raise self.error
 
 
-class _HookChain:
-    def __init__(self): self._chain = []
-
-    def add(self, func, priority=50):
-        self._chain.append((priority, len(self._chain), func))
-        self._chain.sort(key=lambda x: (x[0], x[1]))
-
+class _HookChain(list):
     def __call__(self, *args, **kwargs):
-        for _, _, func in self._chain:
+        for _, func in self:
             try: return func(*args, **kwargs)
             except TryNext: continue
         raise TryNext
-
-
-class _Hooks: pass
 
 
 class IPythonCompat:
@@ -105,11 +97,9 @@ class IPythonCompat:
     def get_ipython(self): return self
 
     def set_hook(self, name, hook, priority=50, str_key=None, re_key=None):
-        chain = getattr(self.hooks, name, None)
-        if chain is None:
-            chain = _HookChain()
-            setattr(self.hooks, name, chain)
-        chain.add(types.MethodType(hook, self), priority)
+        chain = self.hooks.setdefault(name, _HookChain())
+        chain.append((priority, types.MethodType(hook, self)))
+        chain.sort(key=lambda pair: pair[0])
 
     def enable_gui(self, gui=None): self.active_eventloop = gui
 
@@ -150,11 +140,15 @@ class IPythonCompat:
 
     def register_magics(self, *magic_objects):
         'Register one or more @magics_class classes or Magics instances.'
-        self.magics_manager.register(*magic_objects)
+        for m in magic_objects:
+            if not getattr(m, 'registered', False):
+                raise ValueError(f'Class of magics {m!r} was constructed without the @magics_class decorator')
+            if isinstance(m, type): m = m(shell=self)
+            for mtype in self.magics: self.magics[mtype].update(m.magics[mtype])
 
     def register_magic_function(self, func, magic_kind='line', magic_name=None):
         'Register f(line), f(line, cell), or f(line, cell=None) as a magic.'
-        self.magics_manager.register_function(func, magic_kind, magic_name)
+        self.register_magic(func, magic_kind, magic_name)
 
     def find_line_magic(self, magic_name): return self.magics['line'].get(magic_name)
     def find_cell_magic(self, magic_name): return self.magics['cell'].get(magic_name)
@@ -199,13 +193,19 @@ class IPythonCompat:
         __tracebackhide__ = True
         return await maybe_await(self.run_cell_magic(magic_name, line, cell, _stack_depth + 1))
 
+    def _foreground(self, cmd):
+        with self.builtin_trap(), self.user_code(): cmd = self.var_expand(cmd, 2)
+        if cmd.rstrip().endswith('&'): raise OSError('Background processes not supported.')
+        if os.name == 'nt': return os.environ.get('COMSPEC', 'cmd.exe'), '/c', cmd
+        return os.environ.get('SHELL') or '/bin/sh', '-c', cmd
+
     async def system(self, cmd):
-        with self.builtin_trap(), self.user_code(): expanded = self.var_expand(cmd, 1)
-        self.ns['_exit_code'] = await _run_command(self, _foreground(expanded))
+        self.ns['_exit_code'] = await _run_command(self, self._foreground(cmd), sys.stdout)
 
     async def getoutput(self, cmd):
-        with self.builtin_trap(), self.user_code(): expanded = self.var_expand(cmd, 1)
-        return await _run_command(self, _foreground(expanded), capture=True)
+        out = StringIO()
+        await _run_command(self, self._foreground(cmd), out)
+        return SList(out.getvalue().splitlines())
 
     def show_usage(self): print(self._builtins.lsmagic())
 

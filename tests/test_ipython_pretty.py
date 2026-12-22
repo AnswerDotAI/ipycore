@@ -547,4 +547,8 @@ def test_custom_repr():
     assert "OrderedCounter(OrderedDict" in pretty.pretty(oc)
 
     assert pretty.pretty(MySet()) == "mine"
+    class Proxy:
+        __class__ = list
+        def __repr__(self): return 'proxy'
+    assert pretty.pretty(Proxy()) == 'proxy'
 

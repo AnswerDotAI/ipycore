@@ -3,7 +3,7 @@
 # Distributed under the terms of the Modified BSD License.
 
 import argparse, ast, asyncio, gc, os, re, shlex, signal, sys, time
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 from functools import partial
 from getopt import getopt, GetoptError
 from pathlib import Path
@@ -64,29 +64,27 @@ async def _interrupt_group(proc):
         with suppress(ProcessLookupError): os.killpg(proc.pid, signal.SIGKILL)
 
 
-@asynccontextmanager
-async def _command(shell, cmd, cell):
+async def _run_command(shell, cmd, stdout, cell=None):
     # Synchronous run() must reject suspension before we spawn a process.
     await asyncio.sleep(0)
     stdin,stderr = (DEVNULL,STDOUT) if cell is None else (PIPE,PIPE)
     group = 0 if os.name == 'posix' else None
     async with aproc(*cmd, stdin=stdin, stdout=PIPE, stderr=stderr, process_group=group) as proc:
         with shell._wrap_command(proc):
-            try: yield proc
+            try: return await _communicate(proc, stdout, cell)
             except BaseException:
                 if os.name == 'posix': await _interrupt_group(proc)
                 raise
 
 
-async def _run_command(shell, cmd, stdout, cell=None):
-    async with _command(shell, cmd, cell) as proc:
-        if cell is not None:
-            proc.stdin.write(cell.encode())
-            proc.stdin.close()
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(_stream_output(proc.stdout, stdout))
-            if proc.stderr is not None: tasks.create_task(_stream_output(proc.stderr, sys.stderr))
-        return await proc.wait()
+async def _communicate(proc, stdout, cell):
+    if cell is not None:
+        proc.stdin.write(cell.encode())
+        proc.stdin.close()
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(_stream_output(proc.stdout, stdout))
+        if proc.stderr is not None: tasks.create_task(_stream_output(proc.stderr, sys.stderr))
+    return await proc.wait()
 
 
 class BuiltinMagics:

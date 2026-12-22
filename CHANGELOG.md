@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.4
+
+### New Features
+
+- Simplify magic registration, shell commands and %timeit ([#5](https://github.com/AnswerDotAI/ipycore/pull/5)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.3
 
 ### Bug Fixes

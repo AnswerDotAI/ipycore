@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.5
+
+### Bug Fixes
+
+- Fix path completion in Python strings and pretty-printing of proxies ([#6](https://github.com/AnswerDotAI/ipycore/pull/6)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.4
 
 ### New Features

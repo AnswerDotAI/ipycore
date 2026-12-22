@@ -8,10 +8,10 @@ from dataclasses import dataclass, field
 from io import StringIO
 from types import ModuleType
 
-from fastcore.basics import store_attr
+from fastcore.basics import AttrDict, store_attr
 from fastcore.pyparse import PySource
 
-from .compat import ExecutionInfo, IPythonCompat, ResultCompat, _Hooks
+from .compat import ExecutionInfo, IPythonCompat, ResultCompat
 from .compilerop import CachingCompiler
 from .completion import complete_shell, inspect_magic, inspect_shell
 from .display import _DisplayPubFacade, display
@@ -22,7 +22,7 @@ from .formatters import DisplayFormatter
 from .history import HistoryManager
 from .install import install as install_shims
 from .io import IOSink, active_display_sink, use_sink
-from .magic import MagicsManager
+from .magic import record_magic
 from .magics import BuiltinMagics
 from .page import as_hook, display_page, page
 from .payload import PayloadManager
@@ -305,7 +305,7 @@ class Shell(IPythonCompat):
         self.history_manager = HistoryManager(self, cache_size=cache_size)
         self.history_manager.bind_user_ns(self.ns, self.user_ns_hidden)
         self.payload_manager = PayloadManager(self)
-        self.hooks = _Hooks()
+        self.hooks = AttrDict()
         self.set_hook('show_in_pager', as_hook(display_page), 99)
 
         self.compile = CachingCompiler(code_name=code_name)
@@ -314,8 +314,7 @@ class Shell(IPythonCompat):
         self.display_formatter = DisplayFormatter()
         self.display_pub = _DisplayPubFacade()
         self.extension_manager = ExtensionManager(self)
-        self.magics_manager = MagicsManager(self)
-        self.magics = self.magics_manager.magics
+        self.magics = dict(line={}, cell={})
         self._builtins = BuiltinMagics(self)
 
     def install(self):
@@ -384,7 +383,7 @@ class Shell(IPythonCompat):
         name: str | None = None, # Magic name without '%' prefix (defaults to `fn.__name__`)
     ):
         'Register a callable as a line, cell, or line_cell magic on this shell.'
-        self.magics_manager.register_function(fn, kind, name)
+        record_magic(self.magics, kind, name or fn.__name__, fn)
         return fn
 
     def _set_figure_format(self, fmt):

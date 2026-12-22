@@ -13,9 +13,8 @@ from fastcore.xtras import trunc_ctr
 
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
-from .magic import needs_local_scope, no_var_expand
+from .magic import magic_escapes, needs_local_scope, no_var_expand
 from .script import arg_split, run_script, script_argv
-from .text import SList
 from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
 
 __all__ = ['BuiltinMagics']
@@ -38,20 +37,10 @@ def _timeit_args(line):
     return opts, line.split(None, len(args)-len(rest))[-1] if rest else ''
 
 
-def _foreground(cmd):
-    if cmd.rstrip().endswith('&'): raise OSError('Background processes not supported.')
-    if os.name == 'nt': return os.environ.get('COMSPEC', 'cmd.exe'), '/c', cmd
-    return os.environ.get('SHELL') or '/bin/sh', '-c', cmd
-
-
-def _write_flush(dest, text):
-    if text:
+async def _stream_output(stream, dest):
+    async for text in aiter_text(stream):
         dest.write(text)
         dest.flush()
-
-
-async def _stream_output(stream, dest):
-    async for text in aiter_text(stream): _write_flush(dest, text)
 
 
 def _display_magic(cls, line, cell):
@@ -76,28 +65,26 @@ async def _interrupt_group(proc):
 
 
 @asynccontextmanager
-async def _command(shell, proc):
-    with shell._wrap_command(proc):
-        try: yield
-        except BaseException:
-            if os.name == 'posix': await _interrupt_group(proc)
-            raise
-
-
-async def _run_command(shell, cmd, cell=None, capture=False):
-    # Let synchronous run() reject suspension before creating a child.
+async def _command(shell, cmd, cell):
+    # Synchronous run() must reject suspension before we spawn a process.
     await asyncio.sleep(0)
-    stdin, stderr = (DEVNULL, STDOUT) if cell is None else (PIPE, PIPE)
+    stdin,stderr = (DEVNULL,STDOUT) if cell is None else (PIPE,PIPE)
     group = 0 if os.name == 'posix' else None
-    async with aproc(*cmd, stdin=stdin, stdout=PIPE, stderr=stderr, process_group=group) as proc, _command(shell, proc):
-        if capture:
-            data,_ = await proc.communicate()
-            return SList(data.decode(errors='replace').splitlines())
+    async with aproc(*cmd, stdin=stdin, stdout=PIPE, stderr=stderr, process_group=group) as proc:
+        with shell._wrap_command(proc):
+            try: yield proc
+            except BaseException:
+                if os.name == 'posix': await _interrupt_group(proc)
+                raise
+
+
+async def _run_command(shell, cmd, stdout, cell=None):
+    async with _command(shell, cmd, cell) as proc:
         if cell is not None:
             proc.stdin.write(cell.encode())
             proc.stdin.close()
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(_stream_output(proc.stdout, sys.stdout))
+            tasks.create_task(_stream_output(proc.stdout, stdout))
             if proc.stderr is not None: tasks.create_task(_stream_output(proc.stderr, sys.stderr))
         return await proc.wait()
 
@@ -150,7 +137,7 @@ class BuiltinMagics:
             return {kind:{name:type(fn.__self__).__name__ if hasattr(fn, '__self__') else 'Other' for name,fn in funcs.items()}
                 for kind,funcs in magics.items()}
         out = []
-        for kind, prefix in (('line','%'), ('cell','%%')):
+        for kind, prefix in magic_escapes.items():
             out += [f'Available {kind} magics:', '  '.join(prefix+k for k in sorted(magics[kind])), '']
         return '\n'.join(out + ['Automagic is OFF, % prefix IS needed for line magics.'])
 
@@ -214,7 +201,7 @@ class BuiltinMagics:
 
     async def _script(self, shell_bin, line, cell):
         cmd = [shell_bin, *shlex.split(line)]
-        if code := await _run_command(self.shell, cmd, cell): raise CalledProcessError(code, cmd)
+        if code := await _run_command(self.shell, cmd, sys.stdout, cell): raise CalledProcessError(code, cmd)
 
     def pwd(self, line): return os.getcwd()
 

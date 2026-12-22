@@ -2,19 +2,11 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import ast, math, sys, time, timeit
+import ast, sys, time, timeit
 
-__all__ = ['TimeitResult', 'TimeitTemplateFiller', 'clock', 'clock2']
+__all__ = ['TimeitResult', 'clock', 'clock2']
 
 _DEFAULT_REPEAT = max(timeit.default_repeat, 7)
-
-_TIMEIT_TEMPLATE = r'''def inner(_it, _timer):
-    setup
-    _t0 = _timer()
-    for _i in _it:
-        stmt
-    _t1 = _timer()
-    return _t1 - _t0'''
 
 # From IPython.utils.timing: clock2 measures user and system CPU time separately on Unix.
 try: from resource import getrusage, RUSAGE_SELF
@@ -26,78 +18,24 @@ else:
     def clock(): return sum(clock2())
 
 class TimeitResult:
-    """
-    Object returned by the timeit magic with info about the run.
+    """Result of `%timeit`. `all_runs` holds the duration of each run in seconds. `timings`, `best`, `worst`, `average` and `stdev` are in seconds per loop."""
 
-    Contains the following attributes:
-
-    loops: int
-      number of loops done per measurement
-
-    repeat: int
-      number of times the measurement was repeated
-
-    best: float
-      best execution time / number
-
-    all_runs : list[float]
-      execution time of each run (in s)
-
-    compile_time: float
-      time of statement compilation (s)
-
-    """
-    def __init__(self, loops, repeat, best, worst, all_runs, compile_time, precision):
-        self.loops = loops
-        self.repeat = repeat
-        self.best = best
-        self.worst = worst
-        self.all_runs = all_runs
-        self.compile_time = compile_time
-        self._precision = precision
-        self.timings = [dt / self.loops for dt in all_runs]
-
-    @property
-    def average(self): return math.fsum(self.timings) / len(self.timings)
-
-    @property
-    def stdev(self):
-        mean = self.average
-        return (math.fsum([(x - mean) ** 2 for x in self.timings]) / len(self.timings)) ** 0.5
+    def __init__(self, loops, all_runs, compile_time, precision):
+        from statistics import fmean, pstdev
+        self.loops,self.all_runs = loops,all_runs
+        self.compile_time,self._precision = compile_time,precision
+        self.timings = ts = [dt / loops for dt in all_runs]
+        self.repeat,self.best,self.worst = len(ts),min(ts),max(ts)
+        self.average,self.stdev = fmean(ts),pstdev(ts)
 
     def __str__(self):
-        pm = '+-'
-        if hasattr(sys.stdout, 'encoding') and sys.stdout.encoding:
-            try:
-                "\xb1".encode(sys.stdout.encoding)
-                pm = "\xb1"
-            except (UnicodeEncodeError, LookupError): pass
-        return "{mean} {pm} {std} per loop (mean {pm} std. dev. of {runs} run{run_plural}, {loops:,} loop{loop_plural} each)".format(pm=pm,
-            runs=self.repeat, loops=self.loops, loop_plural="" if self.loops == 1 else "s", run_plural="" if self.repeat == 1 else "s",
-            mean=_format_time(self.average, self._precision), std=_format_time(self.stdev, self._precision))
+        def fmt(dt): return _format_time(dt, self._precision)
+        def count(n, unit): return f'{n:,} {unit}' + ('' if n == 1 else 's')
+        pm = _symbol('±', '+-')
+        return (f'{fmt(self.average)} {pm} {fmt(self.stdev)} per loop '
+                f'(mean {pm} std. dev. of {count(self.repeat, "run")}, {count(self.loops, "loop")} each)')
 
-    def _repr_pretty_(self, p , cycle):
-        unic = self.__str__()
-        p.text("<TimeitResult : " + unic + ">")
-
-
-class TimeitTemplateFiller(ast.NodeTransformer):
-    'Insert the setup and timed statements into the %timeit template.'
-    def __init__(self, ast_setup, ast_stmt):
-        self.ast_setup = ast_setup
-        self.ast_stmt = ast_stmt
-
-    def visit_FunctionDef(self, node):
-        "Fill in the setup statement"
-        self.generic_visit(node)
-        if node.name == "inner": node.body[:1] = self.ast_setup.body
-
-        return node
-
-    def visit_For(self, node):
-        "Fill in the statement to be timed"
-        if getattr(getattr(node.body[0], 'value', None), 'id', None) == 'stmt': node.body = self.ast_stmt.body
-        return node
+    def _repr_pretty_(self, p, cycle): p.text(f'<TimeitResult : {self}>')
 
 
 def _compile_timer(compiler, setup_src, stmt_src, glob, timefunc=None):
@@ -105,7 +43,14 @@ def _compile_timer(compiler, setup_src, stmt_src, glob, timefunc=None):
     # A return or break might compile inside the timer but is illegal in a normal cell.
     compiler(ast_setup, '<magic-timeit-setup>', 'exec')
     compiler(ast_stmt, '<magic-timeit-stmt>', 'exec')
-    timing_ast = ast.fix_missing_locations(TimeitTemplateFiller(ast_setup, ast_stmt).visit(ast.parse(_TIMEIT_TEMPLATE)))
+    # Timer(stmt=...) indents the contents of multiline string literals.
+    timing_ast = ast.parse(r'''def inner(_it, _timer):
+    _t0 = _timer()
+    for _i in _it: pass
+    return _timer() - _t0''')
+    body = timing_ast.body[0].body
+    if ast_stmt.body: body[1].body = ast_stmt.body
+    body[:0] = ast_setup.body
     t0 = clock()
     code = compiler(timing_ast, '<magic-timeit>', 'exec')
     tc = clock() - t0
@@ -117,13 +62,8 @@ def _compile_timer(compiler, setup_src, stmt_src, glob, timefunc=None):
 
 
 def _run_timer(timer, number, repeat, tc, precision):
-    if number == 0:
-        for index in range(10):
-            number = 10 ** index
-            if timer.timeit(number) >= 0.2: break
-    runs = timer.repeat(repeat, number)
-    best, worst = min(runs) / number, max(runs) / number
-    return TimeitResult(number, repeat, best, worst, runs, tc, precision)
+    if number == 0: number,_ = timer.autorange()
+    return TimeitResult(number, timer.repeat(repeat, number), tc, precision)
 
 
 def _print_timeit(result):
@@ -133,36 +73,19 @@ def _print_timeit(result):
     if result.compile_time > 0.1: print(f'Compiler time: {result.compile_time:.2f} s')
 
 
+def _symbol(text, fallback):
+    try: text.encode(getattr(sys.stdout, 'encoding', None) or 'ascii')
+    except (UnicodeEncodeError, LookupError): return fallback
+    return text
+
+
 def _format_time(timespan, precision=3):
-    'Formats the timespan in a human readable form'
-
-    if timespan >= 60.0:
-        # we have more than a minute, format that in a human readable form
-        # Idea from http://snipplr.com/view/5713/
-        parts = [("d", 60 * 60 * 24), ("h", 60 * 60), ("min", 60), ("s", 1)]
-        time = []
-        leftover = timespan
-        for suffix, length in parts:
-            value = int(leftover / length)
-            if value > 0:
-                leftover = leftover % length
-                time.append("{}{}".format(str(value), suffix))
-            if leftover < 1: break
-        return " ".join(time)
-
-    # Unfortunately characters outside of range(128) can cause problems in
-    # certain terminals.
-    # See bug: https://bugs.launchpad.net/ipython/+bug/348466
-    # Try to prevent crashes by being more secure than it needs to
-    # E.g. eclipse is able to print a µ, but has no sys.stdout.encoding set.
-    units = ["s", "ms", "us", "ns"]  # the safe value
-    if hasattr(sys.stdout, "encoding") and sys.stdout.encoding:
-        try:
-            "μ".encode(sys.stdout.encoding)
-            units = ["s", "ms", "μs", "ns"]
-        except (UnicodeEncodeError, LookupError): pass
-    scaling = [1, 1e3, 1e6, 1e9]
-
-    if timespan > 0.0: order = min(-int(math.floor(math.log10(timespan)) // 3), 3)
-    else: order = 3
-    return "%.*g %s" % (precision, timespan * scaling[order], units[order])
+    if timespan >= 60:
+        parts, seconds = [], int(timespan)
+        for size, unit in ((86400,'d'), (3600,'h'), (60,'min'), (1,'s')):
+            count, seconds = divmod(seconds, size)
+            if count: parts.append(f'{count}{unit}')
+        return ' '.join(parts)
+    for unit in ('s', 'ms', _symbol('μs', 'us'), 'ns'):
+        if timespan >= 1 or unit == 'ns': return f'{timespan:.{precision}g} {unit}'
+        timespan *= 1000

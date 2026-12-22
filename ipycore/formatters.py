@@ -2,9 +2,8 @@
 # Adapted from IPython/core/formatters.py and IPython/utils/dir2.py (BSD-3-Clause).
 import inspect, traceback, types, warnings
 from functools import wraps
-from io import StringIO
 
-from .pretty import RepresentationPrinter, _type_pprinters, _type_printer
+from .pretty import pretty, _type_pprinters, _type_printer
 
 __all__ = ['BaseFormatter', 'DisplayFormatter']
 
@@ -51,12 +50,7 @@ class BaseFormatter(dict):
 
     @_catch_format_error
     def __call__(self, obj):
-        if self.print_method is None:
-            stream = StringIO()
-            printer = RepresentationPrinter(stream, type_pprinters=self)
-            printer.pretty(obj)
-            printer.flush()
-            return stream.getvalue()
+        if self.print_method is None: return pretty(obj, type_pprinters=self)
         if (printer := self.lookup(obj)) is not None: return printer(obj)
         if (method := _get_real_method(obj, self.print_method)) is not None: return method()
 

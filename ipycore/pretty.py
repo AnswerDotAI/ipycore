@@ -117,12 +117,12 @@ def _sorted_for_pprint(items):
         try: return sorted(items, key=str)
         except Exception: return items
 
-def pretty(obj, verbose=False, max_width=79, newline='\n', max_seq_length=MAX_SEQ_LENGTH):
+def pretty(obj, verbose=False, max_width=79, newline='\n', max_seq_length=MAX_SEQ_LENGTH, *, type_pprinters=None):
     """
     Pretty print the object's representation.
     """
     stream = StringIO()
-    printer = RepresentationPrinter(stream, verbose, max_width, newline, max_seq_length=max_seq_length)
+    printer = RepresentationPrinter(stream, verbose, max_width, newline, type_pprinters=type_pprinters, max_seq_length=max_seq_length)
     printer.pretty(obj)
     printer.flush()
     return stream.getvalue()
@@ -288,25 +288,24 @@ class RepresentationPrinter(PrettyPrinter):
         if type_pprinters is None: type_pprinters = _type_pprinters.copy()
         self.type_pprinters = type_pprinters
 
+    def _printer(self, obj):
+        if (printer := self.singleton_pprinters.get(id(obj))) is not None: return printer
+        for cls in type(obj).__mro__:
+            if (printer := _type_printer(self.type_pprinters, cls)) is not None: return printer
+            # A subclass repr overrides a base printer.
+            ns = vars(cls)
+            if '_repr_pretty_' in ns and callable(meth := cls._repr_pretty_): return meth
+            if cls is not object and '__repr__' in ns: return _repr_pprint
+        return _default_pprint
+
     def pretty(self, obj):
         'Pretty print the given object.'
         obj_id = id(obj)
         cycle = obj_id in self.stack
-        self.stack.append(obj_id)
-        self.begin_group()
-        try:
-            obj_class = _safe_getattr(obj, '__class__', None) or type(obj)
-            if (printer := self.singleton_pprinters.get(obj_id)) is not None: return printer(obj, self, cycle)
-            for cls in getattr(obj_class, '__mro__', (obj_class,)):
-                if (printer := _type_printer(self.type_pprinters, cls)) is not None: return printer(obj, self, cycle)
-                # Only consult methods declared at this point in the MRO. A subclass repr overrides a base printer.
-                if '_repr_pretty_' in vars(cls) and callable(meth := cls._repr_pretty_): return meth(obj, self, cycle)
-                if cls is not object and '__repr__' in vars(cls) and callable(_safe_getattr(cls, '__repr__', None)):
-                    return _repr_pprint(obj, self, cycle)
-            return _default_pprint(obj, obj_class, self, cycle)
-        finally:
-            self.end_group()
-            self.stack.pop()
+        with self.group():
+            self.stack.append(obj_id)
+            try: return self._printer(obj)(obj, self, cycle)
+            finally: self.stack.pop()
 
 
 class Printable:
@@ -438,11 +437,10 @@ class RawStringLiteral:
         p.text(base_repr)
 
 
-def _default_pprint(obj, klass, p, cycle):
+def _default_pprint(obj, p, cycle):
     "The default printer when no registered printer, pretty hook or custom repr matched."
-    if _safe_getattr(klass, '__repr__', None) is not object.__repr__: return _repr_pprint(obj, p, cycle)
     p.begin_group(1, '<')
-    p.pretty(klass)
+    p.pretty(type(obj))
     p.text(' at 0x%x' % id(obj))
     if cycle: p.text(' ...')
     elif p.verbose:

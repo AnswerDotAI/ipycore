@@ -2,10 +2,9 @@
 # Copyright (c) Answer.AI. Apache-2.0.
 
 import os, re
-from pathlib import Path
 
 from jety import Completer, Completion, Inspection, Signature
-from jety.live import inspect_name
+from jety.live import inspect_name, quoted_text
 
 from .error import UsageError
 from .magics import _timeit_args
@@ -47,32 +46,32 @@ def _in_fstring_expr(content):
 
 
 def _open_string(line):
-    'Return (before_quote, quote, content) if line ends inside an unclosed single-line string literal.'
+    'Return (before_quote, (quote, prefix), content) if line ends inside an unclosed single-line string literal.'
     for m in _str_tok_re.finditer(line):
         if m.group(2) is not None:
             prefix, quote, content = m.group(1), m.group(2), m.group(3)
             if len(quote) == 3 or ('f' in prefix.lower() and _in_fstring_expr(content)): return None
-            return (line[:m.start()], quote, content)
+            return (line[:m.start()], (quote, prefix.lower()), content)
     return None
 
 
-def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, quote=None, shell=False):
-    dir_part, sep, name_part = raw_path.rpartition('/')
-    base = Path(dir_part + sep).expanduser()
-    start = cursor_pos - len(name_part)
-    show_hidden = name_part.startswith('.')
-    items = []
-    try: entries = sorted(os.scandir(base), key=lambda e: (not e.is_dir(), e.name.lower()))
+def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, literal=None, shell=False):
+    directory, sep, prefix = raw_path.rpartition('/')
+    start = cursor_pos - len(prefix)
+    try:
+        with os.scandir(os.path.expanduser(directory + sep or '.')) as entries:
+            names = [(e.name, e.is_dir()) for e in entries if e.name.startswith(prefix) and (prefix or not e.name.startswith('.'))]
     except OSError: return []
-    for entry in entries:
-        if not show_hidden and entry.name.startswith('.'): continue
-        if not entry.name.startswith(name_part): continue
-        is_dir = entry.is_dir()
+    items = []
+    for name,is_dir in sorted(names, key=lambda pair: (not pair[1], pair[0].lower())):
         if dirs_only and not is_dir: continue
-        text = entry.name + ('/' if is_dir else '')
-        if quote: text = text.replace('\\', '\\\\').replace(quote, '\\'+quote)
+        text = name + ('/' if is_dir else '')
+        if literal:
+            quote,flags = literal
+            text = quoted_text(os.fsencode(text) if 'b' in flags else text, quote, flags)
+            if text is None: continue
         elif shell and os.name == 'posix': text = re.sub(r'([^\w@%+=:,./-])', r'\\\1', text)
-        items.append(Completion(text, start, end, 'folder' if is_dir else 'path', '', rank=2))
+        items.append(Completion(text, start, end, 'folder' if is_dir else 'path', rank=2))
     return items
 
 
@@ -89,9 +88,9 @@ def _path_completions(code, cursor_pos, line, in_str):
     end = _path_tail_re.match(code, cursor_pos).end()
     if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, end, dirs_only=True)
     if in_str is not None:
-        before, quote, content = in_str
+        before, literal, content = in_str
         if not content or before.rstrip().endswith('['): return None
-        items = _list_path(content, cursor_pos, end, quote=quote)
+        items = _list_path(content, cursor_pos, end, literal=literal)
         return items if '/' in content else items or None
     if m := _cmd_path_re.match(line):
         cmd, path = m.groups()

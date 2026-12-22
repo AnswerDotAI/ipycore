@@ -9,6 +9,7 @@ def _edits(ip, code, kind=None): return [code[:m.start]+m.text+code[m.end:] for 
     ('f(x=', []),
     ('# alpha', []),
     ('foo != alpha', []),
+    ("open('~missing-test-user-001/file", []),
     ('./alpha', ['./alpha.py']),
     ('!cat alpha', ['!cat alpha.py']),
     ('%run alpha', ['%run alpha.py']),
@@ -19,12 +20,14 @@ def test_file_completion_context(ip, tmp_path, monkeypatch, code, expected):
     assert _edits(ip, code, 'path') == expected
 
 
-@pytest.mark.parametrize('prefix', ["open('", 'open("', '!cat '])
-def test_quoted_file_completion(ip, tmp_path, monkeypatch, prefix):
-    name = "foo'bar"
+@pytest.mark.parametrize('prefix,name,escaped', [
+    ("open('", "foo'bar", r"foo\'bar"),
+    ('open("', "foo'bar", "foo'bar"),
+    ('open(f"', 'foo{bar}', 'foo{{bar}}'),
+    ('!cat ', "foo'bar", "foo'bar" if sys.platform=='win32' else r"foo\'bar")])
+def test_quoted_file_completion(ip, tmp_path, monkeypatch, prefix, name, escaped):
     (tmp_path/name).touch()
     monkeypatch.chdir(tmp_path)
-    escaped = name if prefix.endswith('"') or (prefix == '!cat ' and sys.platform == 'win32') else r"foo\'bar"
     assert _edits(ip, prefix+'foo', 'path') == [prefix+escaped]
 
 

@@ -55,7 +55,7 @@ def _open_string(line):
     return None
 
 
-def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, literal=None, shell=False):
+def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, literal=None, escape=False):
     directory, sep, prefix = raw_path.rpartition('/')
     start = cursor_pos - len(prefix)
     try:
@@ -70,7 +70,7 @@ def _list_path(raw_path, cursor_pos, end, *, dirs_only=False, literal=None, shel
             quote,flags = literal
             text = quoted_text(os.fsencode(text) if 'b' in flags else text, quote, flags)
             if text is None: continue
-        elif shell and os.name == 'posix': text = re.sub(r'([^\w@%+=:,./-])', r'\\\1', text)
+        elif escape: text = re.sub(r'([^\w@%+=:,./-])', r'\\\1', text)
         items.append(Completion(text, start, end, 'folder' if is_dir else 'path', rank=2))
     return items
 
@@ -86,7 +86,7 @@ def _bare_path_completions(line, m, cursor_pos, end):
 
 def _path_completions(code, cursor_pos, line, in_str):
     end = _path_tail_re.match(code, cursor_pos).end()
-    if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, end, dirs_only=True)
+    if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, end, dirs_only=True, escape=True)
     if in_str is not None:
         before, literal, content = in_str
         if not content or before.rstrip().endswith('['): return None
@@ -94,7 +94,7 @@ def _path_completions(code, cursor_pos, line, in_str):
         return items if '/' in content else items or None
     if m := _cmd_path_re.match(line):
         cmd, path = m.groups()
-        if cmd.startswith('!') or cmd == '%run' or '/' in path: return _list_path(path, cursor_pos, end, shell=True)
+        if cmd.startswith('!') or cmd == '%run' or '/' in path: return _list_path(path, cursor_pos, end, escape=os.name=='posix')
     if m := _bare_path_re.search(line): return _bare_path_completions(line, m, cursor_pos, end)
     return None
 

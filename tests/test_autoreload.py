@@ -177,5 +177,6 @@ def test_autoreload_mode1_aimport_modes_and_reporting(ar_env, capsys):
     # KeyboardInterrupt during superreload restores module.__dict__ cleanly.
     from ipycore.autoreload import superreload
     mod = sys.modules[mod_name]
-    with pytest.raises(KeyboardInterrupt): superreload(mod, reload=lambda m: (_ for _ in ()).throw(KeyboardInterrupt()))
-    assert mod.val == 3
+    mods.rewrite(path, 'partial = 4\nraise KeyboardInterrupt')
+    with pytest.raises(KeyboardInterrupt): superreload(mod)
+    assert mod.val == 3 and not hasattr(mod, 'partial')

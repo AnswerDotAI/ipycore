@@ -573,7 +573,7 @@ def test_display_objects_literal_paths_and_reload(tmp_path):
 
 def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     (tmp_path / 'alpha.txt').write_text('hi')
-    (tmp_path / 'subdir').mkdir()
+    (tmp_path / "subdir's data").mkdir()
     monkeypatch.chdir(tmp_path)
 
     sh = Shell()
@@ -598,13 +598,14 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     (tmp_path / 'data').mkdir()
     (tmp_path / 'data' / 'dense.csv').write_text('1')
     paths = sh.complete('see ./')
-    assert [(p.text, p.type) for p in paths] == [('data/', 'folder'), ('subdir/', 'folder'), ('alpha.txt', 'path')]
+    assert [(p.text, p.type) for p in paths] == [('data/', 'folder'), ("subdir's data/", 'folder'), ('alpha.txt', 'path')]
     qpaths = sh.complete("open('al")
     assert [(p.text, p.type) for p in qpaths] == [('alpha.txt', 'path')]
     assert [(p.text, p.type) for p in sh.complete('"don\'t", open(\'al')] == [('alpha.txt', 'path')]
     mid = sh.complete("open('al|pha.txt')".replace('|', ''), cursor_pos=8)
     assert len(mid) == 1 and mid[0].text == 'alpha.txt' and (mid[0].start, mid[0].end) == (6, 15)
-    assert [(p.text, p.type) for p in sh.complete('%cd su')] == [('subdir/', 'folder')]
+    folder, = sh.complete('%cd su')
+    assert folder.type == 'folder'
     assert [(p.text, p.type) for p in sh.complete('%run data/de')] == [('dense.csv', 'path')]
     assert [(p.text, p.type) for p in sh.complete('!ls data/de')] == [('dense.csv', 'path')]
 
@@ -629,8 +630,8 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     # Leading comment before cell magic and %cd dir_hist / OSError handling.
     sh.run_cell("# lead comment\n%%capture c_out\nprint('comment-magic')").raise_error()
     assert sh.user_ns['c_out'].stdout == 'comment-magic\n'
-    sh.run_cell('%cd -q subdir').raise_error()
-    assert sh.history_manager.dir_hist[-1] == (tmp_path / 'subdir').resolve()
+    sh.run_cell('%cd -q ' + folder.text).raise_error()
+    assert sh.history_manager.dir_hist[-1] == (tmp_path / "subdir's data").resolve()
     sh.run_cell('%cd -q ..').raise_error()
 
     sh.user_ns['d'] = {'alpha_key': 1}

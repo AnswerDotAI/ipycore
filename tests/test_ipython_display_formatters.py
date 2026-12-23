@@ -42,11 +42,12 @@ def test_repr_mime_failure(ip, capsys):
 def test_error_method(ip, capsys, error):
     class BadHTML:
         def _repr_html_(self): raise error
-    fmt = ip.display_formatter.formatters["text/html"]
-    assert fmt(BadHTML()) is None
+    ip.ns['obj'] = BadHTML()
+    result = ip.run('obj')
     captured = capsys.readouterr()
-    if isinstance(error, NotImplementedError): assert captured.out == captured.err == ""
-    else: assert "_repr_html_" in captured.err and "Bad HTML" in captured.err
+    assert result.value is ip.ns['obj'] and captured.out
+    if isinstance(error, NotImplementedError): assert result.ok and not captured.err
+    else: assert result.error is error and "Bad HTML" in captured.err
 
 
 def test_print_method_bound(ip):

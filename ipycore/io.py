@@ -84,9 +84,7 @@ class IOSink:
         if 'text/plain' in data: print(data['text/plain'])
 
     def result(self, data: dict, metadata: dict | None = None, execution_count: int | None = None):
-        if 'text/plain' in data:
-            prefix = f'Out[{execution_count}]: ' if execution_count is not None else ''
-            print(f'{prefix}{data["text/plain"]}')
+        self.display(data, metadata)
 
     def clear(self, wait: bool = False): pass
 

@@ -75,7 +75,7 @@ def update_generic(a, b):
 
 
 def append_obj(module, d, name, obj):
-    if not (hasattr(obj, '__module__') and obj.__module__ == module.__name__): return
+    if getattr(obj, '__module__', None) != module.__name__: return
     try: ref = weakref.ref(obj)
     except TypeError: return
     d.setdefault((module.__name__, name), []).append(ref)
@@ -83,24 +83,21 @@ def append_obj(module, d, name, obj):
 
 def superreload(module, reload=reload, old_objects=None):
     'Reload module and upgrade previously imported functions, methods, classes, and instances in place.'
-    if old_objects is None: old_objects = {}
-    for name, obj in list(module.__dict__.items()): append_obj(module, old_objects, name, obj)
-
-    old_dict = None
+    ns = vars(module)
+    saved = ns.copy()
     try:
-        old_dict = module.__dict__.copy()
-        old_name, old_loader = module.__name__, old_dict['__loader__']
-        module.__dict__.clear()
-        module.__dict__['__name__'] = old_name
-        module.__dict__['__loader__'] = old_loader
-    except (TypeError, AttributeError, KeyError): pass
-
-    try: module = reload(module)
+        if '__loader__' in saved:
+            ns.clear()
+            ns.update(__name__=saved['__name__'], __loader__=saved['__loader__'])
+        module = reload(module)
     except BaseException:
-        if old_dict is not None: module.__dict__.update(old_dict)
+        ns.clear()
+        ns.update(saved)
         raise
 
-    for name, new_obj in list(module.__dict__.items()):
+    if old_objects is None: old_objects = {}
+    for name, obj in saved.items(): append_obj(module, old_objects, name, obj)
+    for name, new_obj in list(vars(module).items()):
         key = (module.__name__, name)
         if key not in old_objects: continue
         new_refs = []

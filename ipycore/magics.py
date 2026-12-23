@@ -74,7 +74,7 @@ async def _run_command(shell, cmd, stdout, cell=None):
         with shell._wrap_command(proc):
             try: return await _communicate(proc, stdout, cell)
             except BaseException:
-                if os.name == 'posix': await _interrupt_group(proc)
+                if group is not None: await _interrupt_group(proc)
                 raise
 
 

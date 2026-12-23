@@ -318,10 +318,10 @@ class TransformerManager:
                 except SyntaxError: continue
                 lines = transformed if apply is None else apply(lines, t, transformed)
                 break
-            else: return lines
+            else: return lines,tokens
         raise RuntimeError(f'Input transformation still changing after {TRANSFORM_LOOP_LIMIT} iterations. Aborting.')
 
-    def do_token_transforms(self, lines): return self._walk_token_transforms(lines)
+    def do_token_transforms(self, lines): return self._walk_token_transforms(lines)[0]
 
     def transform_cell(self, cell: str) -> str:
         'Transforms a cell of input code'
@@ -331,25 +331,22 @@ class TransformerManager:
         lines = self.do_token_transforms(lines)
         return "".join(lines)
 
-    def _check_tokens(self, lines, ends_with_newline):
-        tokens_by_line = make_tokens_by_line(lines)
+    def _check_tokens(self, lines, tokens_by_line, ends_with_newline):
         if len(lines) == 1 and tokens_by_line and has_sunken_brackets(tokens_by_line[0]): return 'invalid', None
         if not tokens_by_line or tokens_by_line[-1][-1].type not in (tokenize.ENDMARKER, tokenize.ERRORTOKEN):
             return 'incomplete', find_last_indent(lines)
-        last_token_line = None
-        if {t.type for t in tokens_by_line[-1]} in ({tokenize.DEDENT, tokenize.ENDMARKER}, {tokenize.ENDMARKER}) and len(tokens_by_line) > 1:
-            last_token_line = tokens_by_line.pop()
-        newline_types = {tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER}
-        while tokens_by_line[-1] and tokens_by_line[-1][-1].type in newline_types: tokens_by_line[-1].pop()
-        if not tokens_by_line[-1]: return 'incomplete', find_last_indent(lines)
-        if tokens_by_line[-1][-1].string == ':':
-            ix = next((i for i, t in enumerate(tokens_by_line[-1]) if t.type not in {tokenize.INDENT, tokenize.DEDENT}), 0)
-            return 'incomplete', tokens_by_line[-1][ix].start[1] + 4
+        last,dedented = tokens_by_line[-1],False
+        if len(tokens_by_line)>1 and all(t.type in (tokenize.DEDENT, tokenize.ENDMARKER) for t in last):
+            dedented = last[0].type == tokenize.DEDENT
+            last = tokens_by_line[-2]
+        while last and last[-1].type in (tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER): last.pop()
+        if not last: return 'incomplete', find_last_indent(lines)
+        if last[-1].string == ':':
+            first = next(t for t in last if t.type not in (tokenize.INDENT, tokenize.DEDENT))
+            return 'incomplete', first.start[1] + 4
         try: res = compile_command(''.join(lines), symbol='exec')
         except (SyntaxError, OverflowError, ValueError, TypeError, MemoryError): return 'invalid', None
-        if res is None: return 'incomplete', find_last_indent(lines)
-        if last_token_line and last_token_line[0].type == tokenize.DEDENT:
-            return ('complete', None) if ends_with_newline else ('incomplete', find_last_indent(lines))
+        if res is None or (dedented and not ends_with_newline): return 'incomplete', find_last_indent(lines)
         return 'complete', None
 
     def check_complete(self, cell: str):
@@ -367,9 +364,9 @@ class TransformerManager:
                 return ('incomplete', find_last_indent(lines)) if lines[-1].strip() else ('complete', None)
             for t in self.line_transforms:
                 if not getattr(t, 'has_side_effects', False): lines = t(lines)
-            lines = self.do_token_transforms(lines)
+            lines,tokens = self._walk_token_transforms(lines)
         except SyntaxError: return 'invalid', None
-        return self._check_tokens(lines, ends_with_newline)
+        return self._check_tokens(lines, tokens, ends_with_newline)
 
 
 def _manager() -> TransformerManager:
@@ -403,4 +400,4 @@ def mask_lines(
     if not lines: return []
     raw = [line + '\n' for line in lines]
     if _cell_magic_idx(leading_indent(raw)) is not None: return None
-    return [line[:-1] for line in _manager()._walk_token_transforms(raw, _mask_match)]
+    return [line[:-1] for line in _manager()._walk_token_transforms(raw, _mask_match)[0]]

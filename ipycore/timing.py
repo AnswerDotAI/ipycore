@@ -70,7 +70,7 @@ def _print_timeit(result):
     if result.worst > 4 * result.best and result.best > 0 and result.worst > 1e-6:
         print(f'The slowest run took {result.worst/result.best:.2f} times longer than the fastest. This could mean that an intermediate result is being cached.')
     print(result)
-    if result.compile_time > 0.1: print(f'Compiler time: {result.compile_time:.2f} s')
+    if result.compile_time > 0.1: print(f'Compiler time: {_format_time(result.compile_time)}')
 
 
 def _symbol(text, fallback):

@@ -417,9 +417,15 @@ class Shell(IPythonCompat):
         self.history_manager.store_output(slot, val, data.get('text/plain') if data else None)
         self.publish_result(data, md, result.count)
 
-    def _cell_ctx(self, outer, sess, ec, fixed, result):
+    def _cell_ctx(self, outer, result, record):
+        sess = outer.session if outer is not None else self.default_session
+        fixed = outer is not None and outer.fixed_count
+        if record and not fixed:
+            result.count = sess.execution_count
+            sess.execution_count += 1
+        else: result.count = outer.count if outer is not None and outer.count is not None else sess.execution_count
         payloads = outer.payloads if outer is not None else []
-        return _activate_ctx(_ExecCtx(shell=self, session=sess, count=ec, fixed_count=fixed, exec_result=result, payloads=payloads))
+        return _activate_ctx(_ExecCtx(shell=self, session=sess, count=result.count, fixed_count=fixed, exec_result=result, payloads=payloads))
 
     @contextmanager
     def builtin_trap(self):
@@ -508,9 +514,9 @@ class Shell(IPythonCompat):
             if result.ok: result.error, result.before_exec = e, False
             raise
 
-    async def _exec_cell(self, raw_cell, transformed_cell, ec, silent, shell_futures, result):
+    async def _exec_cell(self, raw_cell, transformed_cell, silent, shell_futures, result):
         compiler = self.compile if shell_futures else CachingCompiler(code_name=self.compile.get_code_name)
-        cell_name = compiler.cache(transformed_cell, ec, raw_code=raw_cell)
+        cell_name = compiler.cache(transformed_cell, result.count, raw_code=raw_cell)
         entered = False
         try:
             with self.user_code(): code_ast = compiler.ast_parse(transformed_cell, cell_name)
@@ -535,43 +541,37 @@ class Shell(IPythonCompat):
         cell_meta: dict | None = None, # Optional notebook cell metadata
     ) -> RunResult:
         'Transform and execute `code` asynchronously against the active session.'
-        sess = self._session()
+        info = ExecutionInfo(code, store_history, silent, shell_futures, cell_id, cell_meta, code)
+        result = RunResult(info)
         if not code or code.isspace():
-            res = RunResult(ExecutionInfo(code, store_history, silent, shell_futures, cell_id, cell_meta, code))
-            sess.last_result = res
-            return res
+            self._session().last_result = result
+            return result
 
         outer = self._ctx()
         nested = outer is not None and outer.exec_result is not None
-        fixed = outer is not None and outer.fixed_count
-        if store_history and not silent and not fixed:
-            ec = sess.execution_count
-            sess.execution_count = ec + 1
-        else: ec = outer.count if (outer is not None and outer.count is not None) else sess.execution_count
-        info = ExecutionInfo(code, store_history, silent, shell_futures, cell_id, cell_meta)
-        result = RunResult(info, ec)
+        record = store_history and not silent
         sink_cm = use_sink(sink) if sink is not None else nullcontext()
 
-        with sink_cm, self._cell_ctx(outer, sess, ec, fixed, result) as ctx, self.builtin_trap():
+        with sink_cm, self._cell_ctx(outer, result, record) as ctx, self.builtin_trap():
             started = False
             try:
                 prep_err = None
                 try: transformed = self.transform_cell(code)
                 except (Exception, KeyboardInterrupt) as e: transformed, prep_err = code, e
                 info.transformed_cell = transformed
-                if store_history and not silent: ctx.history_slot = self.history_manager.store_inputs(code, transformed)
+                if record: ctx.history_slot = self.history_manager.store_inputs(code, transformed)
                 self.events.trigger('pre_execute')
                 if not silent: self.events.trigger('pre_run_cell', info)
                 if prep_err is not None: self._record_error(result, prep_err, before_exec=True)
                 else:
                     started = True
-                    await self._exec_cell(code, transformed, ec, silent, shell_futures, result)
+                    await self._exec_cell(code, transformed, silent, shell_futures, result)
                 if result.traceback and (nested or self.emit_errors):
                     self._showtraceback(type(result.error), result.error, result.traceback)
             except BaseException as e:
                 if result.ok: result.error, result.before_exec = e, not started
                 raise
-            finally: self._finish_cell(result, sess, silent)
+            finally: self._finish_cell(result, ctx.session, silent)
         return result
 
     async def run_ast_nodes(self, nodelist, cell_name, interactivity, compiler, result):
@@ -621,21 +621,20 @@ class Shell(IPythonCompat):
         elif isinstance(exc, tuple): etype, evalue, tb = exc
         else: etype, evalue, tb = type(exc), exc, exc.__traceback__
         if etype is None: return dict(ename='', evalue='', traceback=[])
-        if tb_offset and tb is not None:
-            for _ in range(tb_offset):
-                if tb.tb_next is None: break
-                tb = tb.tb_next
-        while tb is not None and tb.tb_frame.f_locals.get('__tracebackhide__') and tb.tb_next is not None: tb = tb.tb_next
+        if exception_only: tb = None
+        while tb is not None and tb.tb_next is not None:
+            if tb_offset and tb_offset > 0: tb_offset -= 1
+            elif not tb.tb_frame.f_locals.get('__tracebackhide__'): break
+            tb = tb.tb_next
         with self.user_code():
             ev = '' if evalue is None else _safe_str(evalue)
-            has_tb = tb is not None and not exception_only
             if issubclass(etype, UsageError): lines = [f'{etype.__name__}: {ev}\n']
-            elif _is_plain_exc(etype, evalue, chain and has_tb):
+            elif _is_plain_exc(etype, evalue, chain and tb is not None):
                 mod = etype.__module__
                 stype = etype.__qualname__ if mod in ('__main__', 'builtins') else f"{mod if isinstance(mod, str) else '<unknown>'}.{etype.__qualname__}"
                 final = f'{stype}: {ev}\n' if ev else f'{stype}\n'
-                lines = ['Traceback (most recent call last):\n', *traceback.format_tb(tb), final] if has_tb else [final]
-            elif not has_tb: lines = traceback.format_exception_only(etype, evalue)
+                lines = ['Traceback (most recent call last):\n', *traceback.format_tb(tb), final] if tb is not None else [final]
+            elif tb is None: lines = traceback.format_exception_only(etype, evalue)
             else: lines = traceback.format_exception(etype, evalue, tb, chain=chain)
         return dict(ename=etype.__name__, evalue=ev, traceback=lines)
 

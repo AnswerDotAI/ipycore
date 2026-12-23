@@ -24,7 +24,7 @@ from .install import install as install_shims
 from .io import IOSink, active_display_sink, use_sink
 from .magic import record_magic
 from .magics import BuiltinMagics
-from .page import as_hook, display_page, page
+from .page import as_hook, display_page
 from .payload import PayloadManager
 from .transform import TransformerManager
 
@@ -415,7 +415,7 @@ class Shell(IPythonCompat):
         ctx = self._ctx()
         slot = ctx.history_slot if ctx is not None else None
         self.history_manager.store_output(slot, val, data.get('text/plain') if data else None)
-        if data: self.publish_result(data, md, result.count)
+        self.publish_result(data, md, result.count)
 
     def _cell_ctx(self, outer, sess, ec, fixed, result):
         payloads = outer.payloads if outer is not None else []
@@ -461,18 +461,13 @@ class Shell(IPythonCompat):
         if access_type == 'search': return self.history_manager.search(pattern=pattern, raw=raw, output=output, n=n, unique=unique)
         raise ValueError(f'Unknown history access_type: {access_type!r}')
 
-    def _pinfo(self, line, detail_level=0):
+    def _help_text(self, line, detail_level):
         name = line.strip()
-        if not name:
-            page(self._builtins.lsmagic())
-            return
+        if not name: return self._builtins.lsmagic()
         info = self.inspect(name, detail_level=detail_level)
-        if not info.text and not info.signatures and '.' not in name and not name.startswith('%'):
+        if not info.text and '.' not in name and not name.startswith('%'):
             info = inspect_magic(self, name, detail_level) or info
-        if not info.text and not info.signatures:
-            page(f'Object `{name}` not found.')
-            return
-        page(info.text)
+        return info.text or f'Object `{name}` not found.'
 
     def user_expressions(self, expressions: dict):
         'Evaluate a dict of Python expressions in `ns` and return formatted or per-expression error dicts.'

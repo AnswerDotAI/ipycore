@@ -14,6 +14,7 @@ from fastcore.xtras import trunc_ctr
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
 from .magic import magic_escapes, needs_local_scope, no_var_expand
+from .page import page
 from .script import arg_split, run_script, script_argv
 from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
 
@@ -266,8 +267,8 @@ class BuiltinMagics:
         if line.strip() not in ('','inline'): raise UsageError('ipycore supports %matplotlib inline. Other backends require full IPython.')
         self.shell.enable_inline()
 
-    def pinfo(self, line): self.shell._pinfo(line, detail_level=0)
-    def pinfo2(self, line): self.shell._pinfo(line, detail_level=1)
+    def pinfo(self, line): page(self.shell._help_text(line, 0))
+    def pinfo2(self, line): page(self.shell._help_text(line, 1))
 
     @no_var_expand
     @needs_local_scope
@@ -314,9 +315,10 @@ class BuiltinMagics:
         except (Exception, KeyboardInterrupt) as e:
             if isinstance(e, KeyboardInterrupt) or not opts.no_raise_error: error = e
         end_user,end_sys = clock2()
+        elapsed = time.perf_counter() - wall
         user,system = end_user-user,end_sys-system
         split = f'user {_format_time(user)}, sys: {_format_time(system)}, ' if sys.platform != 'win32' else ''
         print(f'CPU times: {split}total: {_format_time(user+system)}')
-        print(f'Wall time: {_format_time(time.perf_counter()-wall)}')
+        print(f'Wall time: {_format_time(elapsed)}')
         if error is not None: raise error
         if not semicolon_at_end_of_expression(src): return out

@@ -23,10 +23,12 @@ def _catch_format_error(f):
     def wrapper(*args, **kwargs):
         try: return f(*args, **kwargs)
         except NotImplementedError: pass  # IPython's opt-out for this representation.
-        except Exception:
+        except Exception as e:
             from .shell import active_shell
             shell = active_shell()
             if shell is None: traceback.print_exc()
+            elif (ctx:=shell._ctx()) and ctx._active and (res:=ctx.exec_result) and res.ok:
+                shell._record_error(res, e, before_exec=False, tb_offset=1)
             else: shell.showtraceback()
     return wrapper
 

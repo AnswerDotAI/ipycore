@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.6
+
+### Bug Fixes
+
+- Report formatter failures as cell errors and exclude reporting from %time ([#7](https://github.com/AnswerDotAI/ipycore/pull/7)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.5
 
 ### Bug Fixes

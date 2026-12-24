@@ -80,7 +80,7 @@ def _safe_execfile(shell, path, ns):
             with suppress(ValueError): sys.path.remove(directory)
 
 
-def run_script(shell, tokens, interactive):
+def _expand_argv(tokens):
     (filename,_), *args = tokens
     filename = os.path.expanduser(filename)
     if not os.path.isfile(filename):
@@ -91,8 +91,13 @@ def run_script(shell, tokens, interactive):
         expanded = os.path.expanduser(arg)
         if quoted: argv.append(expanded)
         else: argv.extend(glob.glob(expanded) or [_unescape_glob(expanded)])
+    return argv
 
-    path = Path(filename)
+
+def run_script(shell, tokens, interactive):
+    "Run a script from `script_argv` tokens. With `interactive=True` use the live namespace, otherwise copy the script bindings back."
+    argv = _expand_argv(tokens)
+    filename = argv[0]
     if interactive:
         mod, ns = shell.user_module, shell.ns
         old_name = ns['__name__']
@@ -107,11 +112,12 @@ def run_script(shell, tokens, interactive):
         mod.__file__ = key
         ns = mod.__dict__
 
+    use_main = ns is mod.__dict__
     old_argv, old_main = sys.argv, sys.modules['__main__']
     sys.argv = argv
-    if ns is mod.__dict__: sys.modules['__main__'] = mod
+    if use_main: sys.modules['__main__'] = mod
     try:
-        _safe_execfile(shell, path, ns)
+        _safe_execfile(shell, Path(filename), ns)
         if not interactive:
             ns.pop('__name__', None)
             shell.ns.update((k,v) for k,v in ns.items() if k != '__file__')
@@ -119,6 +125,6 @@ def run_script(shell, tokens, interactive):
         if interactive: ns['__name__'] = old_name
         shell.ns['__builtins__'] = builtins
         sys.argv = old_argv
-        if ns is mod.__dict__:
+        if use_main:
             sys.modules['__main__'] = old_main
             if '__mp_main__' in sys.modules: sys.modules['__mp_main__'] = old_main

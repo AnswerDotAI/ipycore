@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from io import StringIO
 from types import ModuleType
 
+from fastcore.aio import maybe_await
 from fastcore.basics import AttrDict, store_attr
 from fastcore.pyparse import PySource
 
@@ -435,18 +436,16 @@ class Shell(IPythonCompat):
 
     def check_complete(self, code: str): return self.input_transformer_manager.check_complete(code)
 
-    def complete(self, code: str, cursor_pos: int | None = None): return complete_shell(self, code, cursor_pos, async_=False)
+    def complete(self, code: str, cursor_pos: int | None = None): return complete_shell(self, code, cursor_pos)
 
     async def acomplete(self, code: str, cursor_pos: int | None = None):
-        res = complete_shell(self, code, cursor_pos, async_=True)
-        return await res if inspect.isawaitable(res) else res
+        return await maybe_await(complete_shell(self, code, cursor_pos, async_=True))
 
     def inspect(self, code: str, cursor_pos: int | None = None, detail_level: int = 0):
-        return inspect_shell(self, code, cursor_pos, detail_level, async_=False)
+        return inspect_shell(self, code, cursor_pos, detail_level)
 
     async def ainspect(self, code: str, cursor_pos: int | None = None, detail_level: int = 0):
-        res = inspect_shell(self, code, cursor_pos, detail_level, async_=True)
-        return await res if inspect.isawaitable(res) else res
+        return await maybe_await(inspect_shell(self, code, cursor_pos, detail_level, async_=True))
 
     def history(self,
         access_type: str = 'tail', # Query mode: 'tail', 'range', or 'search'

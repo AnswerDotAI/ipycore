@@ -159,31 +159,30 @@ class BuiltinMagics:
         for name in self.who_ls(): del self.shell.ns[name]
         gc.collect()
 
-    def _who_names(self, line):
-        names = self.who_ls(line)
-        if not names: print('No variables match your requested type.' if line else 'Interactive namespace is empty.')
-        return names
+    def _who_vars(self, line):
+        variables = self.shell.user_vars(line)
+        if not variables: print('No variables match your requested type.' if line else 'Interactive namespace is empty.')
+        return variables
 
     def who(self, line=''):
         'Print user variable names, optionally restricted by type.'
-        if not (names := self._who_names(line)): return
-        for i, name in enumerate(names, 1):
+        if not (variables := self._who_vars(line)): return
+        for i, name in enumerate(sorted(variables), 1):
             print(name+'\t', end=' ')
             if i%9 == 0: print()
         print()
 
     def whos(self, line=''):
         'Show the types and values of user variables, summarizing arrays and long values.'
-        if not (names := self._who_names(line)): return
-        values = [self.shell.ns[n] for n in names]
-        types = [type(v).__name__ for v in values]
-        nw = max(len('Variable'), *map(len, names)) + 3
-        tw = max(len('Type'), *map(len, types)) + 3
+        if not (variables := self._who_vars(line)): return
+        rows = [(name, val, type(val).__name__) for name, val in sorted(variables.items())]
+        nw = max(len('Variable'), *map(len, variables)) + 3
+        tw = max(len('Type'), *(len(t) for _,_,t in rows)) + 3
         header = f"{'Variable':<{nw}}{'Type':<{tw}} Data/Info"
         print(header)
         print('-'*len(header))
         ndarray = getattr(sys.modules.get('numpy'), 'ndarray', None)
-        for name, val, typ in zip(names, values, types):
+        for name, val, typ in rows:
             if typ in ('dict', 'list', 'tuple'): info = f'n={len(val)}'
             elif type(val) is ndarray:
                 shape = 'x'.join(map(str, val.shape))

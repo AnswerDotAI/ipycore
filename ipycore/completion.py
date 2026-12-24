@@ -12,24 +12,22 @@ from .transform import _cell_magic_idx, leading_indent
 
 __all__ = ['complete_shell', 'inspect_shell', 'inspect_magic']
 
-_magic_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2})([A-Za-z0-9_]*)\Z')
+_magic_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?((%{1,2})([A-Za-z0-9_]*))')
 _magic_tail_re = re.compile(r'[A-Za-z0-9_]*')
 _cd_re = re.compile(r'^\s*%cd\s+(?:-[a-zA-Z]+\s+)*([^\s]*)\Z')
 _cmd_path_re = re.compile(r"""^\s*(?:[A-Za-z_]\w*\s*=\s*)?(!\S*|%[A-Za-z_]\w*)\s+(?:.*\s)?([^\s'"()[\]{},;]+)\Z""")
 _bare_path_re = re.compile(r"""(?:^|[\s(=,;])((?:/|\.\.?/|~/)[^\s'"()[\]{},;]*)\Z""")
 _path_tail_re = re.compile(r"""[^\s'"/()[\]{},;]*""")
-_magic_line_re = re.compile(r'^\s*(?:[A-Za-z_]\w*\s*=\s*)?(%{1,2}[A-Za-z0-9_]*)')
 _val_end_re = re.compile(r"""[\w)\]}'"]\Z""")
 _str_tok_re = re.compile(r"""#.*$|'''(?:\\.|(?!''').)*'''|\"\"\"(?:\\.|(?!\"\"\").)*\"\"\"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|([brufBRUF]{0,2})('''|\"\"\"|'|\")(.*)\Z""")
 
 
-def _magic_completions(shell, code, pos, src, line):
-    if not (m := _magic_re.match(line)): return None
-    prefix, part = m.groups()
+def _magic_completions(shell, code, pos, src, m):
+    token, prefix, part = m.groups()
     if prefix == '%%' and _cell_magic_idx(leading_indent(code.splitlines(keepends=True))) != src.count('\n'): return None
     kind = 'cell' if prefix == '%%' else 'line'
     end = _magic_tail_re.match(code, pos).end()
-    start = pos - len(prefix) - len(part)
+    start = pos - len(token)
     names = sorted(k for k in shell.magics[kind] if k.startswith(part))
     return [Completion(prefix + k, start, end, 'magic', '', rank=1) for k in names]
 
@@ -84,10 +82,10 @@ def _bare_path_completions(line, m, cursor_pos, end):
     return _list_path(raw, cursor_pos, end) or None
 
 
-def _path_completions(code, cursor_pos, line, in_str):
+def _path_completions(code, cursor_pos, line):
     end = _path_tail_re.match(code, cursor_pos).end()
     if m := _cd_re.match(line): return _list_path(m.group(1), cursor_pos, end, dirs_only=True, escape=True)
-    if in_str is not None:
+    if in_str := _open_string(line):
         before, literal, content = in_str
         if not content or before.rstrip().endswith('['): return None
         items = _list_path(content, cursor_pos, end, literal=literal)
@@ -115,18 +113,18 @@ def complete_shell(
     pos = len(code) if cursor_pos is None else cursor_pos
     src = code[:pos]
     line = src.rsplit('\n', 1)[-1]
-    in_str = _open_string(line)
-    if in_str is None and (res := _magic_completions(shell, code, pos, src, line)) is not None: return res
-    if (m := _magic_line_re.match(line)) and m[1] == '%timeit':
+    m = _magic_re.match(line)
+    if m and m.end() == len(line) and (res := _magic_completions(shell, code, pos, src, m)) is not None: return res
+    if m and m[1] == '%timeit':
         try: _, stmt = _timeit_args(line[m.end():])
         except UsageError: return []
         if not stmt: return []
         # Keep Jety's replacement offsets relative to the whole cell.
         code = src[:pos-len(line)] + stmt.rjust(len(line)) + code[pos:]
         line = stmt
-    if (res := _path_completions(code, pos, line, in_str)) is not None: return res
+    if (res := _path_completions(code, pos, line)) is not None: return res
     c = _completer(shell)
-    return c.acomplete(code, pos) if async_ else c.complete(code, pos)
+    return (c.acomplete if async_ else c.complete)(code, pos)
 
 
 def _magic_token_at(code, pos):
@@ -135,7 +133,7 @@ def _magic_token_at(code, pos):
     if line_end < 0: line_end = len(code)
     line = code[line_start:line_end]
     col = pos - line_start
-    m = _magic_line_re.match(line)
+    m = _magic_re.match(line)
     if m and m.start(1) <= col <= m.end(1): return m.group(1)
     return None
 
@@ -166,6 +164,6 @@ def inspect_shell(
 ):
     'Inspect magics or Python expressions via lazy jety.'
     pos = len(code) if cursor_pos is None else cursor_pos
-    if (tok := _magic_token_at(code, pos)) is not None: return inspect_magic(shell, tok, detail_level) or Inspection()
+    if tok := _magic_token_at(code, pos): return inspect_magic(shell, tok, detail_level) or Inspection()
     c = _completer(shell)
-    return c.ainspect(code, pos, detail_level) if async_ else c.inspect(code, pos, detail_level)
+    return (c.ainspect if async_ else c.inspect)(code, pos, detail_level)

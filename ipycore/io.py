@@ -4,7 +4,7 @@
 
 import builtins, contextvars, functools, getpass, sys, threading
 from concurrent import futures
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from .error import StdinNotImplementedError
 
@@ -288,18 +288,15 @@ def use_sink(sink: IOSink):
 
     Nested capture/redirection and concurrent ipycore captures are isolated; concurrent process-global redirection (e.g. redirect_stdout in another thread) is unsupported, though exiting will not leave globals pointing at a stale proxy."""
     _install_thread_hooks()
-    wrapped = []
-    try:
+    with ExitStack() as stack:
         for attr_name, owner, attr, cls, arg in _CHANNELS:
-            if getattr(sink, attr_name) is not INHERIT:
-                if (proxy := _wrap_channel(owner, attr, cls, arg)) is not None: wrapped.append((owner, attr, proxy))
-        tok = _sinks.set(_sinks.get() + (sink,))
-        try: yield sink
-        finally:
-            try: sink.flush()
-            finally: _sinks.reset(tok)
-    finally:
-        for owner, attr, proxy in reversed(wrapped): _unwrap_channel(owner, attr, proxy)
+            if getattr(sink, attr_name) is INHERIT: continue
+            proxy = _wrap_channel(owner, attr, cls, arg)
+            if proxy is not None: stack.callback(_unwrap_channel, owner, attr, proxy)
+        token = _sinks.set(_sinks.get() + (sink,))
+        stack.callback(_sinks.reset, token)
+        stack.callback(sink.flush)
+        yield sink
 
 
 @contextmanager

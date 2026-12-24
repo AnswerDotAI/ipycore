@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.8
+
+### New Features
+
+- Skip Context wrapping for InterpreterPoolExecutor and use fastcore `display_signature` ([#9](https://github.com/AnswerDotAI/ipycore/issues/9))
+
+
 ## 0.1.7
 
 ### Bug Fixes

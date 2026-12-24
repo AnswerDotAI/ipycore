@@ -81,15 +81,8 @@ Inheritance diagram:
 from contextlib import contextmanager
 import datetime, os, platform, re, sys, types
 from collections import Counter, OrderedDict, UserList, defaultdict, deque
-from inspect import signature
+from fastcore.basics import display_signature
 from io import StringIO
-
-# Allow pretty-printing of functions with PEP-649 annotations
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
-    from functools import partial
-
-    signature = partial(signature, annotation_format=Format.FORWARDREF)
 
 
 __all__ = ['pretty', 'pprint', 'PrettyPrinter', 'RepresentationPrinter',
@@ -559,9 +552,8 @@ def _function_pprint(obj, p, cycle):
     name = _safe_getattr(obj, '__qualname__', obj.__name__)
     mod = obj.__module__
     if mod and mod not in ('__builtin__', 'builtins', 'exceptions'): name = mod + '.' + name
-    try: func_def = name + str(signature(obj))
-    except ValueError: func_def = name
-    p.text('<function %s>' % func_def)
+    if sig := display_signature(obj): name += str(sig)
+    p.text('<function %s>' % name)
 
 
 def _exception_pprint(obj, p, cycle):

@@ -3,7 +3,7 @@
 # CaptureSink/CapturedIO behavior adapted in part from IPython/utils/capture.py (BSD-3-Clause).
 
 import builtins, contextvars, functools, getpass, sys, threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent import futures
 from contextlib import contextmanager
 
 from .error import StdinNotImplementedError
@@ -229,14 +229,16 @@ def _install_thread_hooks():
                 raise
 
         threading.Thread.start = _start
-        orig_submit = ThreadPoolExecutor.submit
+        orig_submit = futures.ThreadPoolExecutor.submit
+        interpreter_pool = getattr(futures, 'InterpreterPoolExecutor', ())
 
         def _submit(executor, fn, /, *args, **kwargs):
             if not _sinks.get(): return orig_submit(executor, fn, *args, **kwargs)
-            ctx = contextvars.copy_context()
-            return contextvars.Context().run(orig_submit, executor, functools.partial(ctx.run, fn), *args, **kwargs)
+            # Interpreter pools serialize jobs; a Context cannot cross interpreters.
+            if not isinstance(executor, interpreter_pool): fn = functools.partial(contextvars.copy_context().run, fn)
+            return contextvars.Context().run(orig_submit, executor, fn, *args, **kwargs)
 
-        ThreadPoolExecutor.submit = _submit
+        futures.ThreadPoolExecutor.submit = _submit
         _hooks_installed = True
 
 

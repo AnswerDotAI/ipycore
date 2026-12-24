@@ -3,7 +3,7 @@
 
 import ast, asyncio, contextvars, gc, sys, threading, weakref
 from base64 import b64decode
-from concurrent.futures import ThreadPoolExecutor
+from concurrent import futures
 from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 
@@ -279,7 +279,7 @@ def test_single_sink_chronological_capture_threads_and_stdin():
         t.start()
         t.join()
     assert cap_thr.stdout == 'from-thread\n'
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with futures.ThreadPoolExecutor(max_workers=1) as pool:
         s1 = CaptureSink()
         with use_sink(s1): pool.submit(lambda: print('job1')).result()
         gate, cb_done = threading.Event(), threading.Event()
@@ -304,6 +304,9 @@ def test_single_sink_chronological_capture_threads_and_stdin():
         gc.collect()
         assert s1_ref() is None
 
+    if hasattr(futures, 'InterpreterPoolExecutor'):
+        with capture_output(), futures.InterpreterPoolExecutor(1) as pool: assert pool.submit(abs, -1).result() == 1
+
     # Outside an active sink, Thread and ThreadPoolExecutor do not inherit unrelated ContextVars.
     unrelated = contextvars.ContextVar('unrelated_test_var', default='default')
     tok = unrelated.set('outer')
@@ -312,7 +315,7 @@ def test_single_sink_chronological_capture_threads_and_stdin():
         t_out = threading.Thread(target=lambda: seen_outside.append(unrelated.get()))
         t_out.start()
         t_out.join()
-        with ThreadPoolExecutor(max_workers=1) as pool_out: seen_outside.append(pool_out.submit(unrelated.get).result())
+        with futures.ThreadPoolExecutor(max_workers=1) as pool_out: seen_outside.append(pool_out.submit(unrelated.get).result())
     finally: unrelated.reset(tok)
     assert seen_outside == ['default', 'default']
 

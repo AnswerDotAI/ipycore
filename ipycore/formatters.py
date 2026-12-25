@@ -47,6 +47,7 @@ class BaseFormatter(dict):
     def for_type_by_name(self, type_module, type_name, func=None): return self.for_type((type_module, type_name), func)
 
     def lookup(self, obj):
+        if not self: return
         for cls in type(obj).__mro__:
             if (printer := _type_printer(self, cls)) is not None: return printer
 

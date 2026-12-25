@@ -10,6 +10,7 @@ from types import ModuleType
 
 from fastcore.aio import maybe_await
 from fastcore.basics import AttrDict, store_attr
+from fastcore.meta import delegates
 from fastcore.pyparse import PySource
 
 from .compat import ExecutionInfo, IPythonCompat, ResultCompat
@@ -488,22 +489,6 @@ class Shell(IPythonCompat):
                 except Exception as e: out[key] = dict(status='error', **self.format_error(e, exception_only=True))
         return out
 
-    def run(self,
-        code: str, # Raw Python or notebook-syntax cell source
-        *,
-        sink: IOSink | None = None, # Optional IO sink bound for this execution
-        store_history: bool = False, # Record cell in history and advance execution_count?
-        silent: bool = False, # Suppress displayhook, history storage, and post_run_cell?
-        shell_futures: bool = True, # Share __future__ imports with the shell compiler?
-        cell_id: str | None = None, # Optional notebook cell id
-    ) -> RunResult:
-        'Execute a non-suspending cell synchronously against the active session.'
-        coro = self.arun(code, sink=sink, store_history=store_history, silent=silent, shell_futures=shell_futures, cell_id=cell_id)
-        with closing(coro):
-            try: coro.send(None)
-            except StopIteration as exc: return exc.value
-        raise RuntimeError('Cell suspended. Use await shell.arun(code) for asynchronous execution.')
-
     def _finish_cell(self, result, sess, silent):
         sess.last_result = result
         try:
@@ -534,7 +519,7 @@ class Shell(IPythonCompat):
         *,
         sink: IOSink | None = None, # Optional IO sink bound for this execution
         store_history: bool = False, # Record cell in history and advance execution_count?
-        silent: bool = False, # Suppress output, history storage, and post_run_cell?
+        silent: bool = False, # Suppress displayhook, history storage, and post_run_cell?
         shell_futures: bool = True, # Share __future__ imports with the shell compiler?
         cell_id: str | None = None, # Optional notebook cell id
         cell_meta: dict | None = None, # Optional notebook cell metadata
@@ -572,6 +557,18 @@ class Shell(IPythonCompat):
                 raise
             finally: self._finish_cell(result, ctx.session, silent)
         return result
+
+    @delegates(arun)
+    def run(self,
+        code: str, # Raw Python or notebook-syntax cell source
+        **kwargs
+    ) -> RunResult:
+        'Execute a non-suspending cell synchronously against the active session.'
+        coro = self.arun(code, **kwargs)
+        with closing(coro):
+            try: coro.send(None)
+            except StopIteration as exc: return exc.value
+        raise RuntimeError('Cell suspended. Use await shell.arun(code) for asynchronous execution.')
 
     async def run_ast_nodes(self, nodelist, cell_name, interactivity, compiler, result):
         if not nodelist: return

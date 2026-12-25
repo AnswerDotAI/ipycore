@@ -37,8 +37,8 @@ class _SinkStream:
 
 
 class _ContextStream:
-    def __init__(self, name: str, fallback, *, permanent: bool = False):
-        self.name, self.fallback, self._permanent, self._refs = name, fallback, permanent, 1
+    def __init__(self, name: str, fallback):
+        self.name, self.fallback = name, fallback
 
     def _target(self):
         for sink in reversed(_sinks.get()):
@@ -56,8 +56,8 @@ class _ContextStream:
 
 
 class _ContextStdin:
-    def __init__(self, password: bool, fallback, *, permanent: bool = False):
-        self.password, self.fallback, self._permanent, self._refs = password, fallback, permanent, 1
+    def __init__(self, password: bool, fallback):
+        self.password, self.fallback = password, fallback
         functools.update_wrapper(self, fallback, updated=())
 
     def __call__(self, *args, **kwargs) -> str:
@@ -242,24 +242,23 @@ def _install_thread_hooks():
         _hooks_installed = True
 
 
-def _wrap_channel(owner, attr: str, cls, arg):
-    cur = getattr(owner, attr)
-    if isinstance(cur, cls) and cur._permanent: return None
+def _wrap_channel(owner, attr: str, cls, arg, *, permanent=False):
     with _io_lock:
-        cur = getattr(owner, attr)
-        if isinstance(cur, cls):
-            if cur._permanent: return None
-            cur._refs += 1
-            return cur
-        proxy = cls(arg, cur)
-        setattr(owner, attr, proxy)
+        proxy = getattr(owner, attr)
+        if not isinstance(proxy, cls):
+            proxy = cls(arg, proxy)
+            proxy._refs, proxy._permanent = 0, False
+            setattr(owner, attr, proxy)
+        if permanent: proxy._permanent = True
+        if proxy._permanent: return
+        proxy._refs += 1
         return proxy
 
 
 def _unwrap_channel(owner, attr: str, proxy):
     with _io_lock:
         proxy._refs -= 1
-        if proxy._refs == 0 and getattr(owner, attr) is proxy: setattr(owner, attr, proxy.fallback)
+        if not proxy._permanent and proxy._refs == 0 and getattr(owner, attr) is proxy: setattr(owner, attr, proxy.fallback)
 
 
 def install_io(*, allow_stdin: bool | None = None):
@@ -267,12 +266,7 @@ def install_io(*, allow_stdin: bool | None = None):
     global _default_allow_stdin
     if allow_stdin is not None: _default_allow_stdin = bool(allow_stdin)
     _install_thread_hooks()
-    with _io_lock:
-        for _, owner, attr, cls, arg in _CHANNELS:
-            cur = getattr(owner, attr)
-            if isinstance(cur, cls) and cur._permanent: continue
-            base = cur.fallback if isinstance(cur, cls) else cur
-            setattr(owner, attr, cls(arg, base, permanent=True))
+    for _, owner, attr, cls, arg in _CHANNELS: _wrap_channel(owner, attr, cls, arg, permanent=True)
 
 
 def active_display_sink() -> IOSink:

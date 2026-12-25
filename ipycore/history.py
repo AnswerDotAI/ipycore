@@ -97,18 +97,15 @@ class HistoryManager:
     def search(self, pattern='*', raw=True, search_raw=True, output=False, n=None, unique=False):
         with self._lock:
             pat = '*' if pattern is None else pattern
-            src_list = self.input_hist_raw if search_raw else self.input_hist_parsed
-            matched = [s for s in range(1, len(src_list)) if fnmatch.fnmatchcase(src_list[s], pat)]
-            if unique:
-                seen, dedup = set(), []
-                for s in reversed(matched):
-                    key = src_list[s]
-                    if key not in seen:
-                        seen.add(key)
-                        dedup.append(s)
-                matched = list(reversed(dedup))
-            if n is not None: matched = matched[-max(0, n):] if n > 0 else []
-            return [self._format_entry(s, raw, output) for s in matched]
+            inputs = self.input_hist_raw if search_raw else self.input_hist_parsed
+            matched, seen = [], set()
+            for slot in reversed(range(1, len(inputs))):
+                if n is not None and len(matched) >= n: break
+                src = inputs[slot]
+                if src in seen or not fnmatch.fnmatchcase(src, pat): continue
+                if unique: seen.add(src)
+                matched.append(self._format_entry(slot, raw, output))
+            return matched[::-1]
 
     def reset(self):
         with self._lock:

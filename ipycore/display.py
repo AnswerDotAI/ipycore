@@ -174,11 +174,6 @@ def _merge(d1, d2):
     return d1
 
 
-def _get_shell():
-    from .shell import active_shell
-    return active_shell()
-
-
 class DisplayHandle:
     'Publish or update displays sharing an ID.'
     def __init__(self, display_id=None): self.display_id = token_hex(16) if display_id is None else display_id
@@ -199,17 +194,18 @@ def display(
     update: bool = False, # Publish as an update_display_data event?
 ):
     'Publish objects or raw MIME bundles. Return a handle if a display ID is requested.'
-    shell = _get_shell()
+    from .shell import active_shell
     if not objs and display_id: objs,raw = [{}],True
-    if shell is None and not raw: return print(*objs)
+    if not raw and (shell := active_shell()) is None: return print(*objs)
     transient = {} if transient is None else dict(transient)
+    handle = None
     if display_id:
         handle = DisplayHandle(None if display_id is True else display_id)
         transient['display_id'] = handle.display_id
     if update and 'display_id' not in transient: raise TypeError('display_id required for update_display')
-    if clear: clear_output(wait=True)
-
     sink = active_display_sink()
+    if clear: sink.clear(wait=True)
+
     for obj in objs:
         if raw: data,md = obj,metadata or {}
         else:
@@ -217,7 +213,7 @@ def display(
             if not data: continue
             if metadata: md = _merge(deepcopy(md), metadata)
         if data is not None: sink.display(data, md, transient, update=update)
-    if display_id: return handle
+    return handle
 
 
 def _display_mimetype(mimetype, objs, raw=False, metadata=None):

@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.9
+
+### New Features
+
+- Accept cell metadata in synchronous shell execution ([#10](https://github.com/AnswerDotAI/ipycore/pull/10)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.8
 
 ### New Features

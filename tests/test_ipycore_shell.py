@@ -580,7 +580,6 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     sh = Shell()
-    assert sh._completer is None  # Lazy until first Python completion/inspection.
 
     magics = sh.complete('%ls')
     assert [m.text for m in magics] == ['%lsmagic'] and magics[0].type == 'magic'
@@ -588,7 +587,6 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
     assert [m.text for m in mid_mag] == ['%time', '%timeit'] and all((m.start, m.end) == (0, 7) for m in mid_mag)
     assert [m.text for m in sh.complete('    x = %ls')] == ['%lsmagic']
     assert sh.complete('url = "http://x?a=%t') == []
-    assert sh._completer is None  # Magic completion does not create jety.Completer.
 
     cmagics = sh.complete('%%cap')
     assert [m.text for m in cmagics] == ['%%capture']
@@ -639,7 +637,7 @@ def test_completions_paths_magics_and_pager_hook(tmp_path, monkeypatch):
 
     sh.user_ns['d'] = {'alpha_key': 1}
     dkeys = sh.complete("d['al")
-    assert any('alpha_key' in m.text for m in dkeys) and sh._completer is not None
+    assert any('alpha_key' in m.text for m in dkeys)
 
     # show_in_pager hook honoured by ? help; default publishes inline display_data.
     paged = []

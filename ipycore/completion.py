@@ -1,10 +1,10 @@
-'Shell-level completion and inspection combining magic/path handling with lazy jety.'
+'Shell-level completion and inspection combining magic/path handling with Jety.'
 # Copyright (c) Answer.AI. Apache-2.0.
 
 import os, re
 
-from jety import Completer, Completion, Inspection, Signature
-from jety.live import inspect_name, quoted_text
+from jety import Completion, Inspection
+from jety.live import inspect_object, quoted_text
 
 from .error import UsageError
 from .magics import _timeit_args
@@ -97,11 +97,6 @@ def _path_completions(code, cursor_pos, line):
     return None
 
 
-def _completer(shell):
-    if shell._completer is None: shell._completer = Completer(shell.ns)
-    return shell._completer
-
-
 def complete_shell(
     shell, # Active Shell
     code: str, # Full cell text
@@ -109,7 +104,7 @@ def complete_shell(
     *,
     async_: bool = False, # Return an awaitable for static ty queries?
 ):
-    'Complete magics, filesystem paths, or Python expressions via lazy jety.'
+    'Complete magics, filesystem paths, or Python expressions via Jety.'
     pos = len(code) if cursor_pos is None else cursor_pos
     src = code[:pos]
     line = src.rsplit('\n', 1)[-1]
@@ -123,7 +118,7 @@ def complete_shell(
         code = src[:pos-len(line)] + stmt.rjust(len(line)) + code[pos:]
         line = stmt
     if (res := _path_completions(code, pos, line)) is not None: return res
-    c = _completer(shell)
+    c = shell._completer
     return (c.acomplete if async_ else c.complete)(code, pos)
 
 
@@ -147,11 +142,7 @@ def inspect_magic(shell, name, detail_level=0):
     fn = shell.magics['cell' if prefix=='%%' else 'line'].get(bare)
     if not prefix and not fn: fn = shell.magics['cell'].get(bare)
     if fn is None: return None
-    info = inspect_name({bare: fn}, bare, detail_level=detail_level)
-    if info is None or not prefix: return info
-    sigs = tuple(Signature(prefix + s.label, s.parameters, s.documentation) for s in info.signatures)
-    text = info.text if detail_level else ''
-    return Inspection(text, sigs, info.active_parameter, info.active_signature) if sigs else Inspection(prefix + info.text)
+    return inspect_object(fn, raw, detail_level=detail_level)
 
 
 def inspect_shell(
@@ -162,8 +153,8 @@ def inspect_shell(
     *,
     async_: bool = False, # Return an awaitable for static ty queries?
 ):
-    'Inspect magics or Python expressions via lazy jety.'
+    'Inspect magics or Python expressions via Jety.'
     pos = len(code) if cursor_pos is None else cursor_pos
     if tok := _magic_token_at(code, pos): return inspect_magic(shell, tok, detail_level) or Inspection()
-    c = _completer(shell)
+    c = shell._completer
     return (c.ainspect if async_ else c.inspect)(code, pos, detail_level)

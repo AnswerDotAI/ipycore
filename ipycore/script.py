@@ -97,27 +97,23 @@ def _expand_argv(tokens):
 def run_script(shell, tokens, interactive):
     "Run a script from `script_argv` tokens. With `interactive=True` use the live namespace, otherwise copy the script bindings back."
     argv = _expand_argv(tokens)
-    filename = argv[0]
     if interactive:
         mod, ns = shell.user_module, shell.ns
-        old_name = ns['__name__']
-        ns['__name__'], ns['__file__'] = '__main__', filename
+        old_name, filename = ns['__name__'], argv[0]
     else:
-        key = os.path.abspath(filename)
-        mod = shell._main_mod_cache.get(key)
-        if mod is None: mod = shell._main_mod_cache[key] = ModuleType('__main__')
-        else:
-            mod.__dict__.clear()
-            mod.__name__ = '__main__'
-        mod.__file__ = key
+        filename = os.path.abspath(argv[0])
+        mod = shell._main_mod_cache.get(filename)
+        if mod is None: mod = shell._main_mod_cache[filename] = ModuleType('__main__')
+        else: mod.__dict__.clear()
         ns = mod.__dict__
+    ns['__name__'], ns['__file__'] = '__main__', filename
 
     use_main = ns is mod.__dict__
     old_argv, old_main = sys.argv, sys.modules['__main__']
     sys.argv = argv
     if use_main: sys.modules['__main__'] = mod
     try:
-        _safe_execfile(shell, Path(filename), ns)
+        _safe_execfile(shell, Path(argv[0]), ns)
         if not interactive:
             ns.pop('__name__', None)
             shell.ns.update((k,v) for k,v in ns.items() if k != '__file__')

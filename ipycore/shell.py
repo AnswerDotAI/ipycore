@@ -12,6 +12,7 @@ from fastcore.aio import maybe_await
 from fastcore.basics import AttrDict, store_attr
 from fastcore.meta import delegates
 from fastcore.pyparse import PySource
+from jety import Completer
 
 from .compat import ExecutionInfo, IPythonCompat, ResultCompat
 from .compilerop import CachingCompiler
@@ -48,6 +49,11 @@ class RunResult(ResultCompat):
 
     @property
     def ok(self) -> bool: return self.error is None
+
+    @property
+    def error_info(self):
+        "Jupyter error fields or None on success. Unformatted errors have no evalue or traceback."
+        if not self.ok: return dict(ename=type(self.error).__name__, evalue=self.evalue, traceback=self.traceback)
 
     def __repr__(self):
         err = f', error={self.error!r}' if self.error is not None else ''
@@ -210,8 +216,7 @@ class _AwaitMagics(ast.NodeTransformer):
         return node
 
     def visit_FunctionDef(self, node): return self._visit_scope(node, False)
-    def visit_ClassDef(self, node): return self._visit_scope(node, False)
-    def visit_Lambda(self, node): return self._visit_scope(node, False)
+    visit_ClassDef = visit_Lambda = visit_FunctionDef
     def visit_AsyncFunctionDef(self, node): return self._visit_scope(node, True)
 
     def visit_Await(self, node):
@@ -297,11 +302,11 @@ class Shell(IPythonCompat):
         self._set_figure_format(figure_format)
         self._user_code = nullcontext if user_code is None else user_code
         self._guard_ast = guard_ast
-        self._wrap_command = (lambda proc: nullcontext()) if wrap_command is None else wrap_command
+        self._wrap_command = nullcontext if wrap_command is None else wrap_command
 
         self.config = {}
         self.default_session = Session(self)
-        self._completer = None
+        self._completer = Completer(self.ns)
         self._main_mod_cache = {}
         self.active_eventloop = None
         self.history_manager = HistoryManager(self, cache_size=cache_size)
@@ -369,7 +374,7 @@ class Shell(IPythonCompat):
 
     def format(self, obj, include=None, exclude=None):
         'Format `obj` into a `(mime_bundle, metadata)` pair.'
-        return self.display_formatter.format(obj, include=include, exclude=exclude)
+        with self.user_code(): return self.display_formatter.format(obj, include=include, exclude=exclude)
 
     def register_formatter(self, mime: str, typ, fn=None):
         'Register (or clear when `fn` is None) a formatter for `mime` keyed by type, `(module, name)`, or `module.QualName`.'
@@ -412,7 +417,7 @@ class Shell(IPythonCompat):
 
     def _handle_result(self, val, result):
         if val is None: return
-        with self.user_code(): data, md = self.display_formatter.format(val)
+        data, md = self.format(val)
         result.value = val
         ctx = self._ctx()
         slot = ctx.history_slot if ctx is not None else None
@@ -482,9 +487,8 @@ class Shell(IPythonCompat):
         with self.builtin_trap():
             for key, expr in expressions.items():
                 try:
-                    with self.user_code():
-                        val = eval(expr, self.ns, self.ns)
-                        data, md = self.display_formatter.format(val)
+                    with self.user_code(): val = eval(expr, self.ns, self.ns)
+                    data, md = self.format(val)
                     out[key] = dict(status='ok', data=data, metadata=md)
                 except Exception as e: out[key] = dict(status='error', **self.format_error(e, exception_only=True))
         return out
@@ -510,9 +514,9 @@ class Shell(IPythonCompat):
                 code_ast = ast.fix_missing_locations(_AwaitMagics().visit(code_ast))
                 await self.run_ast_nodes(code_ast.body, cell_name, 'none' if silent else self.interactivity, compiler, result)
         except asyncio.CancelledError: raise
-        except PermissionError as e: self._record_error(result, e, before_exec=not entered, exception_only=True)
+        except PermissionError as e: self.record_error(result, e, before_exec=not entered, exception_only=True)
         except (SyntaxError, OverflowError, ValueError, TypeError, MemoryError, InputRejected) as e:
-            self._record_error(result, e, before_exec=True, exception_only=isinstance(e, (SyntaxError, InputRejected)))
+            self.record_error(result, e, before_exec=True, exception_only=isinstance(e, (SyntaxError, InputRejected)))
 
     async def arun(self,
         code: str, # Raw Python or notebook-syntax cell source
@@ -546,7 +550,7 @@ class Shell(IPythonCompat):
                 if record: ctx.history_slot = self.history_manager.store_inputs(code, transformed)
                 self.events.trigger('pre_execute')
                 if not silent: self.events.trigger('pre_run_cell', info)
-                if prep_err is not None: self._record_error(result, prep_err, before_exec=True)
+                if prep_err is not None: self.record_error(result, prep_err, before_exec=True)
                 else:
                     started = True
                     await self._exec_cell(code, transformed, silent, shell_futures, result)
@@ -596,14 +600,16 @@ class Shell(IPythonCompat):
             if is_eval: self._handle_result(val, result)
         except asyncio.CancelledError: raise
         except BaseException as e:
-            self._record_error(result, e, before_exec=False, tb_offset=1)
+            self.record_error(result, e, tb_offset=1)
             return True
         return False
 
-    def _record_error(self, result, err, *, before_exec, tb_offset=None, exception_only=False):
+    def record_error(self, result: RunResult, err: BaseException, *, before_exec=False, tb_offset=None, exception_only=False):
+        "Format `err` and record it on `result`, returning the updated result."
         info = self.format_error(err, tb_offset=tb_offset, exception_only=exception_only)
         result.evalue, result.traceback = info['evalue'], info['traceback']
         result.error, result.before_exec = err, before_exec
+        return result
 
     def format_error(self,
         exc: BaseException | tuple | None = None, # Exception instance, `(etype, evalue, tb)` tuple, or None for `sys.exc_info()`

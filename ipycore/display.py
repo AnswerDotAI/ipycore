@@ -209,7 +209,7 @@ def display(
     for obj in objs:
         if raw: data,md = obj,metadata or {}
         else:
-            with shell.user_code(): data,md = shell.format(obj, include=include, exclude=exclude)
+            data,md = shell.format(obj, include=include, exclude=exclude)
             if not data: continue
             if metadata: md = _merge(deepcopy(md), metadata)
         if data is not None: sink.display(data, md, transient, update=update)

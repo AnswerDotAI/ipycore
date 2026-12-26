@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.10
+
+### New Features
+
+- Expose Jupyter error details on execution results ([#11](https://github.com/AnswerDotAI/ipycore/pull/11)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.9
 
 ### New Features

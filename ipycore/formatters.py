@@ -28,7 +28,7 @@ def _catch_format_error(f):
             shell = active_shell()
             if shell is None: traceback.print_exc()
             elif (ctx:=shell._ctx()) and ctx._active and (res:=ctx.exec_result) and res.ok:
-                shell._record_error(res, e, before_exec=False, tb_offset=1)
+                shell.record_error(res, e, tb_offset=1)
             else: shell.showtraceback()
     return wrapper
 

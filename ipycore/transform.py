@@ -11,7 +11,6 @@ __all__ = ['TransformerManager', 'TokenTransformBase', 'MagicAssign', 'SystemAss
            'transform_cell', 'check_complete', 'mask_lines']
 
 _indent_re = re.compile(r'^[ \t]+')
-_default_manager = None
 
 
 def generate_tokens_catch_errors(readline, extra_errors_to_catch: list[str] | None = None):
@@ -165,16 +164,7 @@ class SystemAssign(TokenTransformBase):
         if sys.version_info < (3, 12): return cls.find_pre_312(tokens_by_line)
         return cls.find_post_312(tokens_by_line)
 
-    def transform(self, lines): return self._rewrite_line(lines, lambda rhs: tr[ESC_SH_CAP](rhs[1:]))
-
-
-ESC_SHELL = "!"  # Send line to underlying system shell
-ESC_SH_CAP = "!!"  # Send line to system shell and capture output
-ESC_HELP = "?"  # Find information about object
-ESC_HELP2 = "??"  # Find extra-detailed information about object
-ESC_MAGIC = "%"  # Call magic function
-ESCAPE_SINGLES = {"!", "?", "%"}
-ESCAPE_DOUBLES = {"!!", "??"}  # %% (cell magic) is handled separately
+    def transform(self, lines): return self._rewrite_line(lines, lambda rhs: tr["!!"](rhs[1:]))
 
 
 def _make_help_call(target, esc):
@@ -189,8 +179,12 @@ def _tr_magic(content):
     return "get_ipython().run_line_magic({!r}, {!r})".format(name, args)
 
 
-tr = {ESC_SHELL: "await get_ipython().system({!r})".format, ESC_SH_CAP: "await get_ipython().getoutput({!r})".format,
-    ESC_HELP: lambda content: _make_help_call(content, "?"), ESC_HELP2: lambda content: _make_help_call(content, "??"), ESC_MAGIC: _tr_magic}
+tr = {"!": "await get_ipython().system({!r})".format, "!!": "await get_ipython().getoutput({!r})".format,
+    "?": lambda content: _make_help_call(content, "?"), "??": lambda content: _make_help_call(content, "??"), "%": _tr_magic}
+
+
+def _first_token(line):
+    return next((t for t in line if t.type not in (tokenize.INDENT, tokenize.DEDENT)), None)
 
 
 class EscapedCommand(TokenTransformBase):
@@ -200,16 +194,11 @@ class EscapedCommand(TokenTransformBase):
     def find(cls, tokens_by_line):
         'Find the first escaped command (%foo, !foo, etc.) in the cell.'
         for line in tokens_by_line:
-            if not line: continue
-            ix = 0
-            ll = len(line)
-            while ll > ix and line[ix].type in {tokenize.INDENT, tokenize.DEDENT}: ix += 1
-            if ix >= ll: continue
-            if line[ix].string in ESCAPE_SINGLES: return cls(line[ix].start)
+            if (t := _first_token(line)) and t.string in tr: return cls(t.start)
 
     def transform(self, lines):
         def translate(line):
-            escape = line[:2] if line[:2] in ESCAPE_DOUBLES else line[:1]
+            escape = line[:2] if line[:2] in tr else line[:1]
             return tr[escape](line[len(escape):])
         return self._rewrite_line(lines, translate)
 
@@ -234,9 +223,7 @@ class HelpEnd(TokenTransformBase):
         for line in tokens_by_line:
             # Last token is NEWLINE; look at last but one
             if len(line) > 2 and line[-2].string == "?":
-                ix = 0
-                while line[ix].type in {tokenize.INDENT, tokenize.DEDENT}: ix += 1
-                return cls(line[ix].start, line[-2].start)
+                return cls(_first_token(line).start, line[-2].start)
 
     def transform(self, lines):
         'Transform a help command found by the ``find()`` classmethod.'
@@ -342,8 +329,7 @@ class TransformerManager:
         while last and last[-1].type in (tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER): last.pop()
         if not last: return 'incomplete', find_last_indent(lines)
         if last[-1].string == ':':
-            first = next(t for t in last if t.type not in (tokenize.INDENT, tokenize.DEDENT))
-            return 'incomplete', first.start[1] + 4
+            return 'incomplete', _first_token(last).start[1] + 4
         try: res = compile_command(''.join(lines), symbol='exec')
         except (SyntaxError, OverflowError, ValueError, TypeError, MemoryError): return 'invalid', None
         if res is None or (dedented and not ends_with_newline): return 'incomplete', find_last_indent(lines)
@@ -369,20 +355,17 @@ class TransformerManager:
         return self._check_tokens(lines, tokens, ends_with_newline)
 
 
-def _manager() -> TransformerManager:
-    global _default_manager
-    if _default_manager is None: _default_manager = TransformerManager()
-    return _default_manager
+_manager = TransformerManager()
 
 
 def transform_cell(src: str) -> str:
     'Transform notebook syntax (`%`, `%%`, `!`, `?`) into executable Python.'
-    return _manager().transform_cell(src)
+    return _manager.transform_cell(src)
 
 
 def check_complete(src: str) -> tuple[str, int | None]:
     "Return `(status, indent_spaces)` where status is `'complete'`, `'incomplete'`, or `'invalid'`."
-    return _manager().check_complete(src)
+    return _manager.check_complete(src)
 
 
 def _mask_match(lines, t, transformed):
@@ -400,4 +383,4 @@ def mask_lines(
     if not lines: return []
     raw = [line + '\n' for line in lines]
     if _cell_magic_idx(leading_indent(raw)) is not None: return None
-    return [line[:-1] for line in _manager()._walk_token_transforms(raw, _mask_match)[0]]
+    return [line[:-1] for line in _manager._walk_token_transforms(raw, _mask_match)[0]]

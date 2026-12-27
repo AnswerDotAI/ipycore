@@ -76,8 +76,6 @@ def test_guard_ast_user_code_cancel_and_system_exit(tmp_path):
     assert asyncio.run(sh.run_cell_async('   ')).result is None
     assert ev_log == []
 
-    # Synchronous magics (%run, %time, custom sync), var_expand, compound async/magic blocks, display formatting,
-    # and user_expressions run inside user_code(); awaits suspend outside user_code().
     seen_depth = {}
     def _sync_mag(line):
         seen_depth['sync_mag'] = uc_depth
@@ -134,8 +132,9 @@ SlowRepr()""")).raise_error()
     assert fe['ename'] == 'TrackedErr' and fe['evalue'] == 'tracked-err' and seen_depth['err_str'] > 0 and str_calls == 3
     with pytest.raises(KeyboardInterrupt, match='str-interrupt') as ki_info: sh.run('raise InterruptStrErr()')
     assert ki_info.value.__context__ is None and isinstance(sh.last_execution_result.error, KeyboardInterrupt)
-    for k in ('sync_mag', 'run', 'time', 'compound_magic', 'compound_await', 'var_expand', 'repr', 'uexpr', 'async_before', 'async_after'):
+    for k in ('sync_mag', 'run', 'time', 'var_expand', 'repr', 'uexpr'):
         assert seen_depth[k] > 0, (k, seen_depth)
+    for k in ('compound_magic', 'compound_await', 'async_before', 'async_after'): assert seen_depth[k] == 0
 
     # Cleanup transformer printing / calling get_ipython() is captured by the supplied sink and resolves to sh.
     seen_tf = []
@@ -181,21 +180,20 @@ SlowRepr()""")).raise_error()
 
     asyncio.run(run_cancel())
 
-    # Direct run_awaitable steps coroutines and custom awaitables inside user_code() while suspending outside it.
     aw_depths = []
     async def _direct_coro():
-        aw_depths.append(('before', uc_depth))
+        aw_depths.append(uc_depth)
         await asyncio.sleep(0)
-        aw_depths.append(('after', uc_depth))
+        aw_depths.append(uc_depth)
         return 7
     class _CustomAwaitable:
         def __await__(self):
-            aw_depths.append(('custom', uc_depth))
+            aw_depths.append(uc_depth)
             return _direct_coro().__await__()
     assert asyncio.run(sh.run_awaitable(99)) == 99
     assert asyncio.run(sh.run_awaitable(_direct_coro())) == 7
     assert asyncio.run(sh.run_awaitable(_CustomAwaitable())) == 7
-    assert all(d > 0 for _, d in aw_depths) and uc_depth == 0
+    assert not any(aw_depths)
 
     # pre_execute / post_execute KeyboardInterrupt propagates instead of running the cell or being swallowed.
     def _pre_ki(): raise KeyboardInterrupt('pre-hook')

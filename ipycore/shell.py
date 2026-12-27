@@ -231,30 +231,6 @@ class _AwaitMagics(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-class _StepInUserCode:
-    'Drive an awaitable so synchronous steps run inside user_code() while awaits suspend outside it.'
-    def __init__(self, awaitable, user_code): self.awaitable, self.user_code = awaitable, user_code
-
-    def __await__(self):
-        __tracebackhide__ = True
-        if inspect.iscoroutine(self.awaitable): it = self.awaitable
-        else:
-            with self.user_code(): it = self.awaitable.__await__()
-            if not hasattr(it, 'send'): return (yield from it)
-        val, exc = None, None
-        try:
-            while True:
-                try:
-                    with self.user_code(): yielded = it.throw(exc) if exc is not None else it.send(val)
-                except StopIteration as stop: return stop.value
-                val, exc = None, None
-                try: val = yield yielded
-                except GeneratorExit: raise
-                except BaseException as e: exc = e
-        finally:
-            if hasattr(it, 'close'): it.close()
-
-
 class Shell(IPythonCompat):
     'In-process Python execution shell with composable sessions, sinks, formatting, and IPython compatibility.'
     async_magics = True
@@ -282,7 +258,7 @@ class Shell(IPythonCompat):
         emit_errors: bool = True, # Write cell tracebacks to stderr on error?
         inline_mpl: bool = True, # Auto-enable inline Matplotlib when an inline backend is active?
         figure_format: str = 'retina', # Default inline Matplotlib format ('retina' | 'png' | 'svg')
-        user_code=None, # Optional () -> context manager wrapping synchronous user code
+        user_code=None, # Optional () -> context manager wrapping synchronous calls, not coroutine steps
         code_name=None, # Optional (raw, transformed, count) -> filename callback
         guard_ast=None, # Optional (shell, code_ast) -> context manager guarding parsed AST execution
         wrap_command=None, # Optional (proc) -> sync context manager wrapping shell commands
@@ -587,10 +563,9 @@ class Shell(IPythonCompat):
     async def run_awaitable(self,
         val, # Value or awaitable returned by user code
     ):
-        'Await `val` if awaitable, running each synchronous step inside `self.user_code()`.'
+        'Await `val` if needed. Hosts can override this method to interrupt async user code.'
         __tracebackhide__ = True
-        if not inspect.isawaitable(val): return val
-        return await _StepInUserCode(val, self.user_code)
+        return await maybe_await(val)
 
     async def run_code(self, code_obj, result, *, is_eval=False):
         try:

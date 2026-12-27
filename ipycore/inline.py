@@ -11,7 +11,7 @@ from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends import backend_agg
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
-from fastcore.xtras import png_size
+from fastcore.xtras import image_size
 
 from .display import display
 from .install import inline_backend_url
@@ -146,7 +146,7 @@ def print_figure(fig, fmt="png"):
 def retina_figure(fig):
     data = print_figure(fig, "retina")
     if data is None: return
-    width,height = png_size(BytesIO(data))
+    width,height = image_size(data, 'image/png')
     return data, {"width": width//2, "height": height//2}
 
 

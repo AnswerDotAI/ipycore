@@ -3,7 +3,7 @@
 import gzip, html as html_mod, json, tokenize, warnings
 from base64 import b64encode
 from copy import deepcopy
-from io import BytesIO, StringIO
+from io import StringIO
 from pathlib import PurePath
 from secrets import token_hex
 
@@ -145,7 +145,7 @@ class Image(DisplayObject):
         if not mime and self.format: mime = f'image/{"jpeg" if self.format == "jpg" else self.format}'
         if not mime or not mime.startswith('image/'): raise ValueError('Expected image bytes')
         self._mime = mime
-        if self.retina and (size := image_size(BytesIO(self.data))): self.width,self.height = (n // 2 for n in size)
+        if self.retina and (size := image_size(self.data, mime)): self.width,self.height = (n // 2 for n in size)
 
     def _repr_html_(self):
         if self.embed: return None

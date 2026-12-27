@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.11
+
+### Bug Fixes
+
+- Preserve Python literals in %time and binary buffers in captured displays ([#12](https://github.com/AnswerDotAI/ipycore/pull/12)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.10
 
 ### New Features

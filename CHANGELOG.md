@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.12
+
+### Breaking Changes
+
+- Pass wildcard arguments literally to %run and let hosts control async interrupts ([#13](https://github.com/AnswerDotAI/ipycore/pull/13)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.11
 
 ### Bug Fixes

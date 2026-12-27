@@ -22,6 +22,8 @@ assert cap.stdout == 'hi\n'
 
 `run` displays expression results as an interactive shell would and records any exception on the returned `RunResult` (`r.value`, `r.error`, `r.ok`, `r.count`, `r.traceback`). Call `r.raise_error()` to re-raise it. For code using top-level `await`, run `await sh.arun(source)` on an active event loop.
 
+For custom hosts, `Shell(user_code=...)` wraps synchronous calls only. Override `Shell.run_awaitable` to control execution between suspension points. For example, Ipymini binds `kernmini.await_user_code` there to handle interrupts.
+
 Run `%lsmagic` in a cell to list available line and cell magics (`%timeit`, `%%capture`, `%%writefile`, `%run`, `%matplotlib inline`, and others). Use `transform_cell`, `check_complete`, and `mask_lines` from `ipycore.transform` to translate, check, or mask notebook syntax without executing it. Call `ipycore.install()` (or `sh.install()`) when third-party libraries need `IPython.*` compatibility shims.
 
 ## Development

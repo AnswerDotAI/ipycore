@@ -35,16 +35,13 @@ value = i""")
     finally: sys.modules.pop('run_local_helper', None)
 
 
-def test_run_i_and_quoted_glob(ip, tmp_path, monkeypatch):
+def test_run_i_and_script_arguments(ip, tmp_path, monkeypatch):
     script = tmp_path/'show argv.py'
     script.write_text("import sys\ntotal += 1\nargs = sys.argv.copy()\nfile_seen = __file__")
     monkeypatch.chdir(tmp_path)
-    for name in ('foo.txt', 'bar.txt'): (tmp_path/name).touch()
-    ip.run_cell('total = 3\n%run -i "show argv.py" *.txt -x 3').raise_error()
-    args = ip.user_ns['args']
-    assert args[0] == 'show argv.py' and sorted(args[1:-2]) == ['bar.txt','foo.txt'] and args[-2:] == ['-x','3']
-    ip.run_cell('%run -i "show argv.py" "*.txt" "two words"').raise_error()
-    assert ip.user_ns['args'][1:] == ['*.txt','two words'] and ip.user_ns['total'] == 5
+    ip.run_cell('total = 3\n%run -i "show argv.py" *.py "two words" -x 3').raise_error()
+    assert ip.user_ns['args'] == ['show argv.py', '*.py', 'two words', '-x', '3']
+    assert ip.user_ns['total'] == 4
     assert ip.user_ns['file_seen'] == ip.user_ns['__file__'] == 'show argv.py'
 
 
@@ -56,14 +53,6 @@ def test_run_i_after_reset(tmp_path, external_ns):
         for setup in ('base = 23', '%reset -sf\nbase = 42'):
             sh.run_cell(f'{setup}\n%run -i "{script}"').raise_error()
             assert sh.user_ns['derived'] == sh.user_ns['base'] * 2
-
-
-def test_run_repeated_glob(ip, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path/'args.py').write_text('import sys\nargs = sys.argv[1:]')
-    ip.run_line_magic('run', r'args.py *.py "*.py" a\\*.py')
-    escaped = r'a\\*.py' if sys.platform == 'win32' else 'a*.py'
-    assert ip.user_ns['args'] == ['args.py', '*.py', escaped]
 
 
 def test_run_script_error(ip, tmp_path, capsys):

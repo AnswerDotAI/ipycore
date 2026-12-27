@@ -137,12 +137,11 @@ class BuiltinMagics:
         return '\n'.join(out + ['Automagic is OFF, % prefix IS needed for line magics.'])
 
     def _run_script(self, line):
-        'Run a Python script as __main__ and copy its variables to the shell; -i uses the live namespace.'
-        tokens = script_argv(line)
-        opts, files = _opts([arg for arg,_ in tokens], 'i')
-        if not files: raise UsageError('%run requires a Python script filename.')
-        if files[0].lower().endswith(('.ipy', '.ipynb')): raise UsageError('Running IPython scripts or notebooks requires full IPython.')
-        run_script(self.shell, tokens[-len(files):], '-i' in opts)
+        'Run a Python script as __main__ and copy its variables to the shell; -i uses the live namespace. Wildcards in arguments stay literal.'
+        opts, argv = _opts(script_argv(line), 'i')
+        if not argv: raise UsageError('%run requires a Python script filename.')
+        if argv[0].lower().endswith(('.ipy', '.ipynb')): raise UsageError('Running IPython scripts or notebooks requires full IPython.')
+        run_script(self.shell, argv, '-i' in opts)
 
     def who_ls(self, line=''):
         'Return sorted user variables, optionally restricted to the given type names.'

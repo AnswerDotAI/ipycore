@@ -185,11 +185,10 @@ class CapturedIO:
 
     def show(self):
         'Replay captured stream writes and rich displays in chronological order.'
-        from .display import display
         for e in self._sink.events:
             if e['type'] == 'stream': (sys.stdout if e['name'] == 'stdout' else sys.stderr).write(e['text'])
             elif e['type'] in ('display', 'result'):
-                display(e['data'], metadata=e['metadata'], transient=e.get('transient'), update=e.get('update', False), raw=True)
+                active_display_sink().display(e['data'], e['metadata'], e.get('transient'), e.get('update', False), buffers=e.get('buffers'))
 
     __call__ = show
 

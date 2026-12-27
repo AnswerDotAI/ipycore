@@ -2,7 +2,7 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import argparse, ast, asyncio, gc, os, re, shlex, signal, sys, time
+import ast, asyncio, gc, os, re, shlex, signal, sys, time
 from contextlib import suppress
 from functools import partial
 from getopt import getopt, GetoptError
@@ -15,14 +15,10 @@ from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, dis
 from .error import UsageError
 from .magic import magic_escapes, needs_local_scope, no_var_expand
 from .page import page
-from .script import arg_split, run_script, script_argv
+from .script import run_script, script_argv
 from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
 
 __all__ = ['BuiltinMagics']
-
-
-_time_args = argparse.ArgumentParser(add_help=False, exit_on_error=False)
-_time_args.add_argument('--no-raise-error', action='store_true')
 
 
 def _opts(args, short='', long=()):
@@ -295,10 +291,9 @@ class BuiltinMagics:
     @no_var_expand
     @needs_local_scope
     def time(self, line='', cell=None, local_ns=None):
-        'Print CPU and wall time and return the last expression; --no-raise-error suppresses ordinary runtime exceptions.'
-        try: opts, extra = _time_args.parse_known_args(arg_split(line, strict=False))
-        except argparse.ArgumentError as e: raise UsageError(str(e)) from e
-        if opts.no_raise_error: line = ' '.join(extra)
+        'Print CPU and wall time and return the last expression; a leading or trailing --no-raise-error suppresses ordinary runtime exceptions.'
+        flag = '--no-raise-error'
+        line,no_raise = re.subn(rf'^\s*{flag}(?:\s+|$)|\s+{flag}\s*$', '', line, count=1)
         if cell is not None and line: raise UsageError("Can't use statement directly after '%%time'!")
         src = line if cell is None else cell
         comp = self.shell.compile
@@ -312,7 +307,7 @@ class BuiltinMagics:
             if code: exec(code, self.shell.ns, local_ns)
             out = eval(value, self.shell.ns, local_ns) if value else None
         except (Exception, KeyboardInterrupt) as e:
-            if isinstance(e, KeyboardInterrupt) or not opts.no_raise_error: error = e
+            if isinstance(e, KeyboardInterrupt) or not no_raise: error = e
         end_user,end_sys = clock2()
         elapsed = time.perf_counter() - wall
         user,system = end_user-user,end_sys-system

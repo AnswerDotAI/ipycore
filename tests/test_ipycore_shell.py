@@ -239,7 +239,9 @@ SlowRepr()""")).raise_error()
 def test_single_sink_chronological_capture_threads_and_stdin():
     sh = Shell(interactivity='all')
     with capture_output() as cap:
-        sh.run_cell("import sys\nprint('a', end=''); print('b')\ndisplay({'text/html': '<b>m</b>'}, raw=True)\n42\nprint('err', file=sys.stderr)").raise_error()
+        print('a', end=''); print('b')
+        active_display_sink().display({'text/html': '<b>m</b>'}, buffers=[b'data'])
+        sh.run_cell("import sys\n42\nprint('err', file=sys.stderr)").raise_error()
     assert [(e['type'], e.get('name'), e.get('text'), e.get('data')) for e in cap.events] == [
         ('stream', 'stdout', 'ab\n', None),
         ('display', None, None, {'text/html': '<b>m</b>'}),
@@ -248,12 +250,10 @@ def test_single_sink_chronological_capture_threads_and_stdin():
     assert cap.stdout == 'ab\n' and cap.stderr == 'err\n' and len(cap.outputs) == 2
 
     # CapturedIO.show() replays events in chronological order.
-    with sh.builtin_trap(), capture_output() as replay: cap.show()
-    assert [(e['type'], e.get('name'), e.get('text'), e.get('data')) for e in replay.events] == [
-        ('stream', 'stdout', 'ab\n', None),
-        ('display', None, None, {'text/html': '<b>m</b>'}),
-        ('display', None, None, {'text/plain': '42'}),
-        ('stream', 'stderr', 'err\n', None)]
+    with capture_output() as replay: cap.show()
+    out,shown,result,err = replay.events
+    assert (out,shown,err) == (*cap.events[:2],cap.events[-1])
+    assert result['type']=='display' and result['data']=={'text/plain':'42'}
 
     # clear_output(wait=True) defers clearing until next event and exposes pending_clear; wait=False clears immediately.
     clear_sink = CaptureSink()

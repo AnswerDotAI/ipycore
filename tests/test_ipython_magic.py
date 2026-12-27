@@ -189,6 +189,7 @@ def test_time_no_raise_error(ip, capsys):
     assert ip.run_line_magic('time', '1/0 --no-raise-error') is None
     assert ip.run_cell_magic('time', '--no-raise-error', 'partial = 3\nraise ValueError()') is None
     assert ip.user_ns['partial'] == 3 and capsys.readouterr().out.count('Wall time:') == 3
+    assert ip.run_line_magic('time', "--no-raise-error ('two  spaces')") == 'two  spaces'
     with pytest.raises(SyntaxError): ip.run_line_magic('time', '--no-raise-error if')
 
 

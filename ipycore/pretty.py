@@ -116,7 +116,9 @@ def pretty(obj, verbose=False, max_width=79, newline='\n', max_seq_length=MAX_SE
     """
     stream = StringIO()
     printer = RepresentationPrinter(stream, verbose, max_width, newline, type_pprinters=type_pprinters, max_seq_length=max_seq_length)
-    printer.pretty(obj)
+    render = printer._printer(obj)
+    if render is _repr_pprint and newline == '\n': return repr(obj)  # Preserve str subclasses such as FullString
+    printer._pretty(obj, render)
     printer.flush()
     return stream.getvalue()
 
@@ -293,11 +295,14 @@ class RepresentationPrinter(PrettyPrinter):
 
     def pretty(self, obj):
         'Pretty print the given object.'
+        return self._pretty(obj, self._printer(obj))
+
+    def _pretty(self, obj, render):
         obj_id = id(obj)
         cycle = obj_id in self.stack
         with self.group():
             self.stack.append(obj_id)
-            try: return self._printer(obj)(obj, self, cycle)
+            try: return render(obj, self, cycle)
             finally: self.stack.pop()
 
 
@@ -432,27 +437,22 @@ class RawStringLiteral:
 
 def _default_pprint(obj, p, cycle):
     "The default printer when no registered printer, pretty hook or custom repr matched."
-    p.begin_group(1, '<')
-    p.pretty(type(obj))
-    p.text(' at 0x%x' % id(obj))
-    if cycle: p.text(' ...')
-    elif p.verbose:
-        first = True
-        for key in dir(obj):
-            if not key.startswith('_'):
+    with p.group(1, '<', '>'):
+        p.pretty(type(obj))
+        p.text(' at 0x%x' % id(obj))
+        if cycle: p.text(' ...')
+        elif p.verbose:
+            first = True
+            for key in dir(obj):
+                if key.startswith('_'): continue
                 try: value = getattr(obj, key)
                 except AttributeError: continue
                 if isinstance(value, types.MethodType): continue
                 if not first: p.text(',')
                 p.breakable()
-                p.text(key)
-                p.text('=')
-                step = len(key) + 1
-                p.indentation += step
-                p.pretty(value)
-                p.indentation -= step
+                p.text(key + '=')
+                with p.indent(len(key)+1): p.pretty(value)
                 first = False
-    p.end_group(1, '>')
 
 
 def _collection_printer(start, end, mapping=False):

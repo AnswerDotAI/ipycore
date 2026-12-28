@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.13
+
+### New Features
+
+- Use the same cell source for execution, history and output suppression ([#14](https://github.com/AnswerDotAI/ipycore/pull/14)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.12
 
 ### Breaking Changes

@@ -4,7 +4,7 @@
 
 import ast, asyncio, builtins, contextvars, inspect, sys, threading, tokenize, traceback
 from contextlib import closing, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from types import ModuleType
 
@@ -269,7 +269,6 @@ class Shell(IPythonCompat):
             self.ns = ns
             self.ns.setdefault('__name__', self.user_module.__name__)
         self.ns.update(__builtin__=builtins, __builtins__=builtins, get_ipython=active_shell, display=display)
-        self.user_ns_hidden = self.ns.copy()
 
         self.interactivity = interactivity
         self.emit_errors = emit_errors
@@ -286,7 +285,8 @@ class Shell(IPythonCompat):
         self._main_mod_cache = {}
         self.active_eventloop = None
         self.history_manager = HistoryManager(self, cache_size=cache_size)
-        self.history_manager.bind_user_ns(self.ns, self.user_ns_hidden)
+        self.history_manager.bind_user_ns(self.ns)
+        self.user_ns_hidden = self.ns.copy()
         self.payload_manager = PayloadManager(self)
         self.hooks = AttrDict()
         self.set_hook('show_in_pager', as_hook(display_page), 99)
@@ -469,6 +469,19 @@ class Shell(IPythonCompat):
                 except Exception as e: out[key] = dict(status='error', **self.format_error(e, exception_only=True))
         return out
 
+    def _prepare_cell(self, ctx, record):
+        result = ctx.exec_result
+        prep_err = None
+        try: transformed = self.transform_cell(result.info.raw_cell)
+        except (Exception, KeyboardInterrupt) as e: prep_err = e
+        else: result.info = replace(result.info, transformed_cell=transformed)
+        info = result.info
+        if record: ctx.history_slot = self.history_manager.store_inputs(info.raw_cell, info.transformed_cell)
+        self.events.trigger('pre_execute')
+        if not info.silent: self.events.trigger('pre_run_cell', info)
+        if prep_err is not None: self.record_error(result, prep_err, before_exec=True)
+        return prep_err is None
+
     def _finish_cell(self, result, sess, silent):
         sess.last_result = result
         try:
@@ -478,17 +491,18 @@ class Shell(IPythonCompat):
             if result.ok: result.error, result.before_exec = e, False
             raise
 
-    async def _exec_cell(self, raw_cell, transformed_cell, silent, shell_futures, result):
-        compiler = self.compile if shell_futures else CachingCompiler(code_name=self.compile.get_code_name)
-        cell_name = compiler.cache(transformed_cell, result.count, raw_code=raw_cell)
+    async def _exec_cell(self, result):
+        info = result.info
+        compiler = self.compile if info.shell_futures else CachingCompiler(code_name=self.compile.get_code_name)
+        cell_name = compiler.cache(info.transformed_cell, result.count, raw_code=info.raw_cell)
         entered = False
         try:
-            with self.user_code(): code_ast = compiler.ast_parse(transformed_cell, cell_name)
+            with self.user_code(): code_ast = compiler.ast_parse(info.transformed_cell, cell_name)
             guard = nullcontext() if self._guard_ast is None else self._guard_ast(self, code_ast)
             with guard:
                 entered = True
                 code_ast = ast.fix_missing_locations(_AwaitMagics().visit(code_ast))
-                await self.run_ast_nodes(code_ast.body, cell_name, 'none' if silent else self.interactivity, compiler, result)
+                await self.run_ast_nodes(code_ast.body, cell_name, 'none' if info.silent else self.interactivity, compiler, result)
         except asyncio.CancelledError: raise
         except PermissionError as e: self.record_error(result, e, before_exec=not entered, exception_only=True)
         except (SyntaxError, OverflowError, ValueError, TypeError, MemoryError, InputRejected) as e:
@@ -505,8 +519,7 @@ class Shell(IPythonCompat):
         cell_meta: dict | None = None, # Optional notebook cell metadata
     ) -> RunResult:
         'Transform and execute `code` asynchronously against the active session.'
-        info = ExecutionInfo(code, store_history, silent, shell_futures, cell_id, cell_meta, code)
-        result = RunResult(info)
+        result = RunResult(ExecutionInfo(code, store_history, silent, shell_futures, cell_id, cell_meta, code))
         if not code or code.isspace():
             self._session().last_result = result
             return result
@@ -517,23 +530,14 @@ class Shell(IPythonCompat):
         sink_cm = use_sink(sink) if sink is not None else nullcontext()
 
         with sink_cm, self._cell_ctx(outer, result, record) as ctx, self.builtin_trap():
-            started = False
+            ready = False
             try:
-                prep_err = None
-                try: transformed = self.transform_cell(code)
-                except (Exception, KeyboardInterrupt) as e: transformed, prep_err = code, e
-                info.transformed_cell = transformed
-                if record: ctx.history_slot = self.history_manager.store_inputs(code, transformed)
-                self.events.trigger('pre_execute')
-                if not silent: self.events.trigger('pre_run_cell', info)
-                if prep_err is not None: self.record_error(result, prep_err, before_exec=True)
-                else:
-                    started = True
-                    await self._exec_cell(code, transformed, silent, shell_futures, result)
+                ready = self._prepare_cell(ctx, record)
+                if ready: await self._exec_cell(result)
                 if result.traceback and (nested or self.emit_errors):
                     self._showtraceback(type(result.error), result.error, result.traceback)
             except BaseException as e:
-                if result.ok: result.error, result.before_exec = e, not started
+                if result.ok: result.error, result.before_exec = e, not ready
                 raise
             finally: self._finish_cell(result, ctx.session, silent)
         return result

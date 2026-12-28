@@ -17,7 +17,7 @@ from .text import DollarFormatter, SList
 __all__ = ['ExecutionInfo', 'IPythonCompat', 'ResultCompat']
 
 
-@dataclass
+@dataclass(frozen=True)
 class ExecutionInfo:
     raw_cell: str
     store_history: bool

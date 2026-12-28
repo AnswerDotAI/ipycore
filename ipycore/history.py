@@ -23,15 +23,14 @@ class HistoryManager:
         self._i00 = self._i = self._ii = self._iii = ''
         self._ = self.__ = self.___ = ''
 
-    def bind_user_ns(self, user_ns, user_ns_hidden):
-        'Expose In/Out/_ih/_oh/_dh and recent-input aliases in user_ns and mark them hidden.'
+    def bind_user_ns(self, user_ns):
+        'Expose In/Out/_ih/_oh/_dh and recent-input aliases in user_ns.'
         ns = dict(In=self.input_hist_parsed, _ih=self.input_hist_parsed, Out=self.output_hist, _oh=self.output_hist,
             _dh=self.dir_hist, _i=self._i, _ii=self._ii, _iii=self._iii)
         if self.cache_size:
             for k in ('_', '__', '___'):
                 if k not in user_ns and k not in vars(builtins): ns[k] = getattr(self, k)
         user_ns.update(ns)
-        user_ns_hidden.update(ns)
 
     def store_inputs(self, raw, parsed=None):
         'Allocate the next append-order slot for raw/parsed source and return its 1-based index.'

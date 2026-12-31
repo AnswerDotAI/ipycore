@@ -90,7 +90,6 @@ __all__ = ['pretty', 'pprint', 'PrettyPrinter', 'RepresentationPrinter',
 
 
 MAX_SEQ_LENGTH = 1000
-_re_pattern_type = type(re.compile(''))
 
 def _safe_getattr(obj, attr, default):
     """Safe version of getattr.
@@ -488,31 +487,10 @@ def _super_pprint(obj, p, cycle):
     p.end_group(8, '>')
 
 
-
-class _ReFlags:
-    def __init__(self, value): self.value = value
-
-    def _repr_pretty_(self, p, cycle):
-        done_one = False
-        for flag in (
-            "IGNORECASE",
-            "LOCALE",
-            "MULTILINE",
-            "DOTALL",
-            "UNICODE",
-            "VERBOSE",
-            "DEBUG",
-        ):
-            if self.value & getattr(re, flag):
-                if done_one: p.text('|')
-                p.text('re.' + flag)
-                done_one = True
-
-
 def _re_pattern_pprint(obj, p, cycle):
     'The pprint function for regular expression patterns.'
     re_compile = CallExpression.factory('re.compile')
-    if obj.flags: p.pretty(re_compile(RawStringLiteral(obj.pattern), _ReFlags(obj.flags)))
+    if obj.flags: p.pretty(re_compile(RawStringLiteral(obj.pattern), re.RegexFlag(obj.flags)))
     else: p.pretty(re_compile(RawStringLiteral(obj.pattern)))
 
 
@@ -579,7 +557,7 @@ _type_pprinters = {
     set:                        _collection_printer('{', '}'),
     frozenset:                  _collection_printer('frozenset({', '})'),
     super:                      _super_pprint,
-    _re_pattern_type:           _re_pattern_pprint,
+    re.Pattern:                 _re_pattern_pprint,
     type:                       _type_pprint,
     types.FunctionType:         _function_pprint,
     types.BuiltinFunctionType:  _function_pprint,

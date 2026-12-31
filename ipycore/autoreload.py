@@ -81,20 +81,23 @@ def append_obj(module, d, name, obj):
     d.setdefault((module.__name__, name), []).append(ref)
 
 
-def superreload(module, reload=reload, old_objects=None):
-    'Reload module and upgrade previously imported functions, methods, classes, and instances in place.'
+def _reload_namespace(module, reload):
     ns = vars(module)
     saved = ns.copy()
     try:
         if '__loader__' in saved:
             ns.clear()
             ns.update(__name__=saved['__name__'], __loader__=saved['__loader__'])
-        module = reload(module)
+        return reload(module), saved
     except BaseException:
         ns.clear()
         ns.update(saved)
         raise
 
+
+def superreload(module, reload=reload, old_objects=None):
+    'Reload module and upgrade previously imported functions, methods, classes, and instances in place.'
+    module, saved = _reload_namespace(module, reload)
     if old_objects is None: old_objects = {}
     for name, obj in saved.items(): append_obj(module, old_objects, name, obj)
     for name, new_obj in list(vars(module).items()):
@@ -237,9 +240,8 @@ class AutoreloadMagics(Magics):
                 self.shell.push({top_name: top_module})
 
     def pre_run_cell(self, info):
-        if self._reloader.enabled:
-            try: self._reloader.check()
-            except Exception: pass
+        try: self._reloader.check()
+        except Exception: pass
 
     def post_execute_hook(self):
         newly_loaded = set(sys.modules) - self.loaded_modules

@@ -2,21 +2,21 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import ast, asyncio, gc, os, re, shlex, signal, sys, time
+import asyncio, gc, os, re, shlex, signal, sys, time
 from contextlib import suppress
 from functools import partial
 from getopt import getopt, GetoptError
 from pathlib import Path
 from subprocess import CalledProcessError, DEVNULL, PIPE, STDOUT
 from fastcore.aio import aproc, aiter_text
-from fastcore.xtras import trunc_ctr
+from fastcore.xtras import compile_exec_eval, trunc_ctr
 
 from .display import HTML, Javascript, Latex, Markdown, SVG, capture_output, display, semicolon_at_end_of_expression
 from .error import UsageError
 from .magic import magic_escapes, needs_local_scope, no_var_expand
 from .page import page
 from .script import run_script, script_argv
-from .timing import _DEFAULT_REPEAT, _compile_timer, _format_time, _print_timeit, _run_timer, clock, clock2
+from .timing import _DEFAULT_REPEAT, _compile_timer, _print_timeit, _run_timer, _time_once, clock
 
 __all__ = ['BuiltinMagics']
 
@@ -25,6 +25,11 @@ def _opts(args, short='', long=()):
     try: options, rest = getopt(args, short, long)
     except GetoptError as e: raise UsageError(str(e)) from e
     return dict(options), rest
+
+
+def _extension_name(line):
+    if not (name := line.strip()): raise UsageError('Missing module name.')
+    return name
 
 
 def _timeit_args(line):
@@ -101,8 +106,7 @@ class BuiltinMagics:
 
     def load_ext(self, module_str):
         'Load an extension by module name.'
-        module_str = module_str.strip()
-        if not module_str: raise UsageError('Missing module name.')
+        module_str = _extension_name(module_str)
         res = self.shell.extension_manager.load_extension(module_str)
         if res == 'already loaded':
             print(f'The {module_str} extension is already loaded. To reload it, use:')
@@ -111,17 +115,14 @@ class BuiltinMagics:
 
     def unload_ext(self, module_str):
         'Unload an extension by module name.'
-        module_str = module_str.strip()
-        if not module_str: raise UsageError('Missing module name.')
+        module_str = _extension_name(module_str)
         res = self.shell.extension_manager.unload_extension(module_str)
         if res == 'no unload function': print(f"The {module_str} extension doesn't define how to unload it.")
         elif res == 'not loaded': print(f'The {module_str} extension is not loaded.')
 
     def reload_ext(self, module_str):
         'Reload an extension by module name.'
-        module_str = module_str.strip()
-        if not module_str: raise UsageError('Missing module name.')
-        self.shell.extension_manager.reload_extension(module_str)
+        self.shell.extension_manager.reload_extension(_extension_name(module_str))
 
     def lsmagic(self, line=''):
         'List registered line and cell magics. Use -j or --json to return a dictionary.'
@@ -297,21 +298,6 @@ class BuiltinMagics:
         src = line if cell is None else cell
         comp = self.shell.compile
         tree = comp.ast_parse(self.shell.transform_cell(src))
-        expr = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-        code = comp(tree, '<timed exec>', 'exec') if tree.body else None
-        value = comp(expr, '<timed eval>', 'eval') if expr else None
-        wall, (user, system) = time.perf_counter(), clock2()
-        error = out = None
-        try:
-            if code: exec(code, self.shell.ns, local_ns)
-            out = eval(value, self.shell.ns, local_ns) if value else None
-        except (Exception, KeyboardInterrupt) as e:
-            if isinstance(e, KeyboardInterrupt) or not no_raise: error = e
-        end_user,end_sys = clock2()
-        elapsed = time.perf_counter() - wall
-        user,system = end_user-user,end_sys-system
-        split = f'user {_format_time(user)}, sys: {_format_time(system)}, ' if sys.platform != 'win32' else ''
-        print(f'CPU times: {split}total: {_format_time(user+system)}')
-        print(f'Wall time: {_format_time(elapsed)}')
-        if error is not None: raise error
+        run = compile_exec_eval(tree, comp, '<timed>')
+        out = _time_once(run, self.shell.ns, local_ns, no_raise)
         if not semicolon_at_end_of_expression(src): return out

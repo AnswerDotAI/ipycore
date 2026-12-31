@@ -213,6 +213,12 @@ def test_super_repr():
     assert re.search(r"<super: \S+.SA,\s+<\S+.SB at 0x\S+>>", output)
 
 
+def test_regex_flags():
+    import re
+    output = pretty.pretty(re.compile(r'\w', re.ASCII | re.IGNORECASE))
+    assert 're.ASCII' in output and 're.IGNORECASE' in output
+
+
 @pytest.mark.parametrize("obj,expected_last2", [
     (list(range(10000)), [" 999,", " ...]"]),
     (set(range(10000)), [" 999,", " ...}"]),

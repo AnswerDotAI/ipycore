@@ -63,7 +63,6 @@ class RunResult(ResultCompat):
 @dataclass
 class _ExecCtx:
     'Per-request or per-cell execution state carried in a single ContextVar.'
-    shell: 'Shell'
     session: 'Session'
     count: int | None = None
     fixed_count: bool = False
@@ -85,7 +84,7 @@ _builtins_installed = False
 
 def active_shell():
     'Return the active `Shell` for the current execution context, or the installed singleton.'
-    if (ctx := _exec_ctx.get()) is not None: return ctx.shell
+    if (ctx := _exec_ctx.get()) is not None: return ctx.session.shell
     return _installed_shell
 
 
@@ -130,7 +129,7 @@ class Session:
     ):
         'Bind this session (and optional IO sink and fixed wire count) for one request.'
         if count is not None: self.execution_count = count
-        ctx = _ExecCtx(shell=self.shell, session=self, count=count, fixed_count=count is not None)
+        ctx = _ExecCtx(self, count=count, fixed_count=count is not None)
         with _activate_ctx(ctx), (use_sink(sink) if sink is not None else nullcontext()): yield ctx
 
     def close(self):
@@ -331,7 +330,7 @@ class Shell(IPythonCompat):
 
     def _ctx(self):
         ctx = _exec_ctx.get()
-        return ctx if ctx is not None and ctx.shell is self else None
+        return ctx if ctx is not None and ctx.session.shell is self else None
 
     def _session(self) -> Session:
         ctx = self._ctx()
@@ -408,12 +407,12 @@ class Shell(IPythonCompat):
             sess.execution_count += 1
         else: result.count = outer.count if outer is not None and outer.count is not None else sess.execution_count
         payloads = outer.payloads if outer is not None else []
-        return _activate_ctx(_ExecCtx(shell=self, session=sess, count=result.count, fixed_count=fixed, exec_result=result, payloads=payloads))
+        return _activate_ctx(_ExecCtx(sess, count=result.count, fixed_count=fixed, exec_result=result, payloads=payloads))
 
     @contextmanager
     def builtin_trap(self):
         'Ensure `get_ipython()` resolves to this shell safely across concurrent threads.'
-        ctx = nullcontext() if self._ctx() else _activate_ctx(_ExecCtx(self, self.default_session))
+        ctx = nullcontext() if self._ctx() else _activate_ctx(_ExecCtx(self.default_session))
         with ctx, (nullcontext() if _builtins_installed else _trap_builtin()): yield
 
     def check_complete(self, code: str): return self.input_transformer_manager.check_complete(code)

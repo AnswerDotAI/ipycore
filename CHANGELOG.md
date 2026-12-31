@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.15
+
+### Bug Fixes
+
+- Time asynchronous code through completion in %time and %%time ([#16](https://github.com/AnswerDotAI/ipycore/pull/16)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.14
 
 ### Bug Fixes

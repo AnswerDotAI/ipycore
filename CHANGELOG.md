@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.14
+
+### Bug Fixes
+
+- Show all regex flags when pretty-printing compiled patterns ([#15](https://github.com/AnswerDotAI/ipycore/pull/15)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.13
 
 ### New Features

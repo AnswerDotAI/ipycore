@@ -28,9 +28,6 @@ class DisplayObject:
         self.metadata = {} if metadata is None else metadata
         self.data = data
         self.reload()
-        self._check_data()
-
-    def _check_data(self): pass
 
     def reload(self):
         'Reload raw data from filename or url when explicitly supplied.'
@@ -58,8 +55,6 @@ class TextDisplayObject(DisplayObject):
     def __init__(self, data=None, url=None, filename=None, metadata=None):
         if isinstance(data, PurePath): data = str(data)
         super().__init__(data=data, url=url, filename=filename, metadata=metadata)
-
-    def _check_data(self):
         if self.data is not None and not isinstance(self.data, str):
             raise TypeError(f"{type(self).__name__} expects text, not {type(self.data).__name__}")
 
@@ -87,8 +82,6 @@ class JSON(DisplayObject):
     def __init__(self, data=None, url=None, filename=None, expanded=False, metadata=None, root='root', **kwargs):
         md = {'expanded':expanded, 'root':root, **(metadata or {}), **kwargs}
         super().__init__(data=data, url=url, filename=filename, metadata=md)
-
-    def _check_data(self):
         if self.data is not None and not isinstance(self.data, (dict, list)):
             raise TypeError(f"{type(self).__name__} expects JSONable dict or list, not {self.data!r}")
 

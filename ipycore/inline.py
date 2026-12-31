@@ -82,7 +82,7 @@ def new_figure_manager_given_figure(num, figure):
     manager = backend_agg.new_figure_manager_given_figure(num, figure)
     if not hasattr(figure, 'show'): figure.show = lambda *a: display(figure, metadata=_fetch_figure_metadata(figure))
     ctx = _exec_ctx.get()
-    shell = ctx.shell if ctx is not None else active_shell()
+    shell = active_shell()
     sess = ctx.session if ctx is not None else (shell.default_session if shell is not None else None)
     manager._ipycore_ctx = weakref.ref(ctx) if ctx is not None else None
     manager._ipycore_session = weakref.ref(sess) if sess is not None else None
@@ -104,7 +104,7 @@ def show(close=None, block=None):
     'Publish and optionally close open pyplot figures belonging to the active session (excluding other active executions).'
     if close is None: close = _close_figures
     ctx = _exec_ctx.get()
-    shell = ctx.shell if ctx is not None else active_shell()
+    shell = active_shell()
     _ensure_inline(shell)
     managers = _managers_for(shell, ctx)
     try:
@@ -122,7 +122,7 @@ show._draw_called = False
 def flush_figures():
     ctx = _exec_ctx.get()
     if not (ctx.inline_draw_called if ctx else show._draw_called): return
-    ip = ctx.shell if ctx else active_shell()
+    ip = active_shell()
     try: show()
     except Exception:
         if ip is None: raise

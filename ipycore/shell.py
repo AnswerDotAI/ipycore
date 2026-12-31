@@ -492,8 +492,8 @@ class Shell(IPythonCompat):
 
     async def _exec_cell(self, result):
         info = result.info
-        compiler = self.compile if info.shell_futures else CachingCompiler(code_name=self.compile.get_code_name)
-        cell_name = compiler.cache(info.transformed_cell, result.count, raw_code=info.raw_cell)
+        cell_name = self.compile.cache(info.transformed_cell, result.count, raw_code=info.raw_cell)
+        compiler = self.compile if info.shell_futures else CachingCompiler()
         entered = False
         try:
             with self.user_code(): code_ast = compiler.ast_parse(info.transformed_cell, cell_name)

@@ -2,7 +2,7 @@
 # Copyright (c) IPython Development Team.
 # Distributed under the terms of the Modified BSD License.
 
-import asyncio, gc, os, re, shlex, signal, sys, time
+import asyncio, gc, inspect, os, re, shlex, signal, sys, time
 from contextlib import suppress
 from functools import partial
 from getopt import getopt, GetoptError
@@ -298,6 +298,11 @@ class BuiltinMagics:
         src = line if cell is None else cell
         comp = self.shell.compile
         tree = comp.ast_parse(self.shell.transform_cell(src))
-        run = compile_exec_eval(tree, comp, '<timed>')
-        out = _time_once(run, self.shell.ns, local_ns, no_raise)
-        if not semicolon_at_end_of_expression(src): return out
+        run = partial(compile_exec_eval(tree, comp, '<timed>'), self.shell.ns, local_ns)
+        silent = semicolon_at_end_of_expression(src)
+        def result(value): return None if silent else value
+        if inspect.iscoroutinefunction(run):
+            async def timed():
+                with _time_once(no_raise): return result(await run())
+            return timed()
+        with _time_once(no_raise): return result(run())

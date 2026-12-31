@@ -32,6 +32,20 @@ def test_time_multiline_and_local_scope(capsys):
     assert 'hihi' in capsys.readouterr().out
     assert ip.run_cell('%%time\nsubtotal = 8\nsubtotal + 1').result == 9
 
+    async def divide(n):
+        await asyncio.sleep(0)
+        print(f'divisor: {n}')
+        return 12 // n
+    ip.ns['divide'] = divide
+    capsys.readouterr()
+    r = asyncio.run(ip.arun(r'''%%time
+n = await divide(2)
+await divide(n);'''))
+    assert r.ok and r.value is None
+    out = capsys.readouterr().out
+    assert out.index('divisor: 6') < out.index('Wall time:')
+    assert asyncio.run(ip.arun('%time await divide(0) --no-raise-error')).ok
+
 
 def test_magic_arguments_expand_but_bodies_do_not():
     ip = Shell()

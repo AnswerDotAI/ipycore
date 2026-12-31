@@ -232,16 +232,6 @@ class PrettyPrinter:
         self.group_queue.enq(group)
         self.indentation += indent
 
-    def _enumerate(self, seq):
-        'like enumerate, but with an upper limit on the number of items'
-        for idx, x in enumerate(seq):
-            if self.max_seq_length and idx >= self.max_seq_length:
-                self.text(',')
-                self.breakable()
-                self.text('...')
-                return
-            yield idx, x
-
     def end_group(self, dedent=0, close=''):
         'End a group. See `begin_group` for more details.'
         self.indentation -= dedent
@@ -457,19 +447,23 @@ def _default_pprint(obj, p, cycle):
 def _collection_printer(start, end, mapping=False):
     def render(obj, p, cycle):
         if cycle: return p.text('{...}' if mapping else start + '...' + end)
-        items = obj.keys() if mapping else obj
+        items = obj.items() if mapping else obj
         if isinstance(obj, (set, frozenset)):
             if not len(obj): return p.text(type(obj).__name__ + '()')
             if not p.max_seq_length or len(obj) < p.max_seq_length: items = _sorted_for_pprint(obj)
         with p.group(len(start), start, end):
-            for i,x in p._enumerate(items):
+            for i,x in enumerate(items):
                 if i:
                     p.text(',')
                     p.breakable()
-                p.pretty(x)
+                if p.max_seq_length and i >= p.max_seq_length:
+                    p.text('...')
+                    break
                 if mapping:
+                    key,x = x
+                    p.pretty(key)
                     p.text(': ')
-                    p.pretty(obj[x])
+                p.pretty(x)
             if isinstance(obj, tuple) and len(obj)==1: p.text(',')
     return render
 

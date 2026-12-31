@@ -3,6 +3,7 @@
 # Distributed under the terms of the Modified BSD License.
 
 import ast, sys, time, timeit
+from contextlib import contextmanager
 
 __all__ = ['TimeitResult', 'clock', 'clock2']
 
@@ -18,20 +19,19 @@ else:
     def clock(): return sum(clock2())
 
 
-def _time_once(run, ns, local_ns, no_raise):
+@contextmanager
+def _time_once(no_raise):
     wall, (user, system) = time.perf_counter(), clock2()
-    error = out = None
-    try: out = run(ns, local_ns)
-    except (Exception, KeyboardInterrupt) as e:
-        if isinstance(e, KeyboardInterrupt) or not no_raise: error = e
-    end_user,end_sys = clock2()
-    elapsed = time.perf_counter() - wall
-    user,system = end_user-user,end_sys-system
-    split = f'user {_format_time(user)}, sys: {_format_time(system)}, ' if sys.platform != 'win32' else ''
-    print(f'CPU times: {split}total: {_format_time(user+system)}')
-    print(f'Wall time: {_format_time(elapsed)}')
-    if error is not None: raise error
-    return out
+    try: yield
+    except Exception:
+        if not no_raise: raise
+    finally:
+        end_user,end_sys = clock2()
+        elapsed = time.perf_counter() - wall
+        user,system = end_user-user,end_sys-system
+        split = f'user {_format_time(user)}, sys: {_format_time(system)}, ' if sys.platform != 'win32' else ''
+        print(f'CPU times: {split}total: {_format_time(user+system)}')
+        print(f'Wall time: {_format_time(elapsed)}')
 
 class TimeitResult:
     """Result of `%timeit`. `all_runs` holds the duration of each run in seconds. `timings`, `best`, `worst`, `average` and `stdev` are in seconds per loop."""
